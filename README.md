@@ -46,6 +46,16 @@ Denyx [checks the script before execution](docs/03-architecture.md#script-execut
 
 Agents submit scripts through the `denyx_run` tool over the Model Context Protocol (MCP). Automated jobs can run a reviewed script directly with `denyx run`. Audit-only hooks don’t run Starlark.
 
+### Let a local model write the script
+
+A cloud agent preparing release notes needs the version number. Instead of giving it direct access to the project, you can give it one tool, `delegate_to_local`. The cloud agent describes the task, a model on your machine writes the Starlark script, and Denyx checks the file read against your policy.
+
+![The cloud agent delegates a version check. A local model writes the script, Denyx allows the read, and the script, version 2.4.1 and diagnostics return to the cloud agent.](assets/local-delegation.svg)
+
+**You choose where the code runs and what it can access.** The cloud agent still receives the generated script, result and diagnostics. Those can contain sensitive data. Limit what the script can read and disable other tools if every action must go through Denyx.
+
+[Set up local delegation](docs/12-local-executor.md#using-it-in-your-own-project) with `denyx-local-mcp` and Ollama or another compatible local model server. The quickstart below works without a local model.
+
 ## What Denyx can do
 
 You can audit native tool requests from **Codex, Claude Code, OpenCode, OpenClaude and Hermes**. Claude Code also supports [previewing and enforcing rules on native requests](docs/onboarding.md#add-policy-evaluation-before-blocking). For the controls below, have Denyx run the work.

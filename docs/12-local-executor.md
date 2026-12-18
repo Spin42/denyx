@@ -51,19 +51,22 @@ The bridge is a separate component from the [team reporting path](11-denyx-for-t
    └──────────────────────────────────┘
 ```
 
-Three things to note:
+The Rust bridge exposes one tool, `delegate_to_local`. Each call takes a
+natural-language step. The local model writes the script. Denyx checks
+the script and its operations against the configured policy. Keep other
+host tools disabled if this must be the only route.
 
-- **The cloud orchestrator never directly emits Starlark.** It
-  decomposes the task into a sequence of atomic steps and hands each
-  step's *description* to `delegate_to_local`. The local model
-  synthesizes the actual code.
-- **Each delegate call is independent.** Inter-step state crosses only
-  through what the local model writes to disk. The orchestrator
-  composes the next step's description based on the previous step's
-  summary text.
-- **Denyx is the bottom of the stack.** Every side effect — every file
-  read, network call, subprocess — runs through it under one policy.
-  One audit log captures the whole run.
+**What returns to the caller.** The bridge sends the generated script,
+result or error, model name, retry count and duration. Printed file content
+can reach the cloud. Treat optional traces as sensitive too.
+
+For the [README example](../README.md#let-a-local-model-write-the-script),
+we sent two requests through the Rust bridge and `denyx-mcp` with a
+loopback model stub returning `print(fs.read("VERSION").strip())`.
+With read access to `VERSION`, the result was `2.4.1`. With only
+`other.txt` allowed, the same request returned a policy denial.
+Both responses included the script. This checks integration and policy
+handling, not a live model’s ability to generate the program.
 
 ## Where the code lives
 
@@ -201,6 +204,8 @@ be the layer that says no.
 
 ## Using it in your own project
 
+From a checkout, [install the full runtime](07-install.md#full-runtime)
+and run `cargo install --locked --path crates/local-mcp` at the repository root.
 Use the Rust `denyx-local-mcp` binary for the following integration.
 The Python bridge in `examples/local_executor/` is a separate reference
 implementation used by evaluation examples. Keep other host tools out
@@ -213,10 +218,10 @@ Compare [direct MCP configuration](host-config.md) with local delegation.
 |                       | Direct (`denyx-mcp`)                  | Local-executor (`denyx-local-mcp`)              |
 |-----------------------|---------------------------------------|-------------------------------------------------|
 | MCP `command`         | `denyx-mcp`                           | `denyx-local-mcp`                               |
-| MCP `args`            | `--policy ./denyx.toml ...`           | `--policy ./denyx.toml --mcp-bin <denyx-mcp>`   |
+| MCP `args`            | `--policy ./denyx.toml ...`           | `serve --policy ./denyx.toml --mcp-bin denyx-mcp`   |
 | Tools the model sees  | Full `denyx_*` family                 | `delegate_to_local` only                        |
 | Who writes Starlark   | The cloud model                       | The local 7B (qwen2.5-coder:7b by default)      |
-| Cloud-side context    | Returned tool output | Only the bridge's per-step result string |
+| Cloud-side context    | Returned tool output | Generated script, result or error, and diagnostics |
 | Per-call latency      | Pipe round-trip (~ms)                 | + local inference (1–4 s typical)               |
 | Cost shape            | Cloud API tokens for every effect     | Delegation plus local compute |
 
@@ -251,37 +256,21 @@ see [06-policy-file.md](06-policy-file.md#subprocess-is-a-privilege-boundary).
 
 #### Provider selection
 
-`denyx-local-mcp` speaks two API shapes:
-
-| `--provider`    | Endpoints used                  | Works with                                                |
-|-----------------|---------------------------------|-----------------------------------------------------------|
-| `ollama` (default) | `/api/chat` + `/api/embeddings` | Ollama (`http://localhost:11434`)                        |
-| `openai-compat` | `/chat/completions` + `/embeddings` | llama.cpp's server, LM Studio, vLLM, LocalAI, Text Generation WebUI's OpenAI extension, Ollama's compat layer (`/v1`), and any other server speaking the OpenAI v1 API |
-
-Pass `--endpoint <URL>` to point at the right host. For OpenAI-compat
-servers that need auth, also pass `--api-key <token>` (or set
-`DENYX_LOCAL_API_KEY`). Examples:
+The Rust bridge uses an OpenAI-compatible chat and embeddings API.
+It defaults to Ollama at `http://localhost:11434/v1`. For another
+local server, specify its API base and the model names it serves.
+For example, with LM Studio configured on port 1234, run
 
 ```sh
-# llama.cpp server on default port
-denyx-local-mcp --provider openai-compat --endpoint http://localhost:8080/v1 \
-                --policy ./denyx.toml --mcp-bin denyx-mcp
-
-# LM Studio
-denyx-local-mcp --provider openai-compat --endpoint http://localhost:1234/v1 \
-                --model "qwen2.5-coder-7b-instruct" \
-                --embed-model "nomic-embed-text-v1.5" \
-                --policy ./denyx.toml --mcp-bin denyx-mcp
-
-# vLLM
-denyx-local-mcp --provider openai-compat --endpoint http://localhost:8000/v1 \
-                --policy ./denyx.toml --mcp-bin denyx-mcp
+denyx-local-mcp serve --endpoint http://localhost:1234/v1 \
+  --model qwen2.5-coder-7b-instruct --embed-model nomic-embed-text-v1.5 \
+  --policy ./denyx.toml --mcp-bin denyx-mcp
 ```
 
-A custom provider (anything else exposing chat + embeddings over
-HTTP) is one trait impl away — `denyx-local-mcp` is library-first
-under the hood, so depending on the crate and writing a struct that
-implements `ChatProvider` + `EmbedProvider` is enough.
+This starts a stdio server. Use the same arguments in the host
+configuration below. If the endpoint requires authentication, supply
+`DENYX_LOCAL_API_KEY` through the server environment. A remote endpoint
+sends the task and model context off the machine.
 
 ### Step 1 — Write your `denyx.toml`
 
@@ -336,6 +325,7 @@ stderr.
     "local-executor": {
       "command": "denyx-local-mcp",
       "args": [
+        "serve",
         "--policy", "./denyx.toml",
         "--mcp-bin", "denyx-mcp",
         "--audit-log", "./.denyx/audit.jsonl"
@@ -358,7 +348,7 @@ stderr.
     "local-executor": {
       "type": "local",
       "command": [
-        "denyx-local-mcp",
+        "denyx-local-mcp", "serve",
         "--policy", "./denyx.toml",
         "--mcp-bin", "denyx-mcp",
         "--audit-log", "./.denyx/audit.jsonl"
@@ -369,29 +359,9 @@ stderr.
 }
 ```
 
-Two things to know about that path:
-
-- **The path to `local_mcp.py` must be absolute.** Both hosts resolve
-  relative paths from wherever they were launched (often `/`,
-  sometimes `$HOME`), not your project directory. Hard-code the full
-  path to your Denyx checkout.
-- **`local_mcp.py` looks for `denyx-mcp` at
-  `<denyx-checkout>/target/release/denyx-mcp` by default.** If
-  you've installed via `cargo install denyx-cli denyx-mcp` and
-  there's no `target/release/` next to `local_mcp.py`, pass the
-  binary location explicitly:
-
-  ```diff
-    "args": [
-      "/abs/path/to/denyx/examples/local_executor/local_mcp.py",
-      "--policy", "./denyx.toml",
-      "--audit-log", "./.denyx/audit.jsonl",
-  +   "--mcp-bin", "/home/YOU/.cargo/bin/denyx-mcp"
-    ]
-  ```
-
-  Use `which denyx-mcp` on the shell where the host runs to find the
-  exact path.
+These examples assume the host starts in the project root and can find
+both binaries on its PATH. Otherwise use absolute paths for the binaries,
+policy and audit log.
 
 Make sure `./.denyx/` exists and is gitignored before launching the
 host:
