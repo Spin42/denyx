@@ -1,7 +1,7 @@
 //! Explicit opt-in configuration. Legacy commands never discover this file.
 mod events;
 mod wiring;
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use denyx_host::profile::{read, Config, LOG};
 pub use denyx_host::profile::{Feature, Setup};
@@ -11,6 +11,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+pub use wiring::NativeHost;
 
 const DEFAULT: &str = "denyx.config.toml";
 // Keep the starter inside the CLI package for cargo install.
@@ -95,8 +96,8 @@ pub struct ProfileArgs {
 pub struct Connection {
     #[command(flatten)]
     location: Location,
-    #[arg(value_parser=["claude"])]
-    host: String,
+    #[arg(value_enum)]
+    host: NativeHost,
 }
 
 fn save(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
@@ -126,6 +127,17 @@ fn commit(path: &Path, config: Config, new: bool, create_policy: bool) -> Result
         "choose different paths for configuration and policy"
     );
     config.validate()?;
+    if config.enabled(Feature::Policy) {
+        let root = path.parent().context("missing config directory")?;
+        for &host in NativeHost::value_variants() {
+            if host != NativeHost::Claude && wiring::installed(host, root, &path)? {
+                bail!(
+                    "{} is audit-only. Disconnect it before enabling policy.",
+                    host.name()
+                );
+            }
+        }
+    }
     let policy_path = path.with_file_name(&config.policy);
     if config.enabled(Feature::Policy)
         && !config.remote_policy
@@ -140,7 +152,9 @@ fn commit(path: &Path, config: Config, new: bool, create_policy: bool) -> Result
         );
     }
     let setup = Setup::resolve(&path, config)?;
-    if !setup.config.enabled(Feature::Observe) && wiring::installed(&setup.root, &path)? {
+    if !setup.config.enabled(Feature::Observe)
+        && wiring::installed(NativeHost::Claude, &setup.root, &path)?
+    {
         bail!("disconnect the native hook before switching to runtime-only mode");
     }
     let body = toml::to_string_pretty(&setup.config)?;
@@ -150,9 +164,7 @@ fn commit(path: &Path, config: Config, new: bool, create_policy: bool) -> Result
         setup.config.mode(),
         path.display()
     );
-    if new && setup.config.enabled(Feature::Observe) {
-        println!("Run denyx connect claude to install the project hook. No host configuration has changed.");
-    }
+
     Ok(())
 }
 pub fn init(
@@ -211,13 +223,14 @@ pub fn status(args: Status) -> Result<()> {
         return Ok(());
     }
     let setup = Setup::load(&path)?;
-    let installed = wiring::installed(&setup.root, &path)?;
+    let connections = wiring::connections(&setup.root, &path)?;
+    let installed = connections["claude"];
     let c = &setup.config;
-    let coverage="Only submitted PreToolUse attempts and explicit CLI or MCP --config calls. Host execution outcomes are unknown.";
+    let coverage="Only submitted native attempts and explicit CLI or MCP --config calls. Host execution outcomes are unknown.";
     if args.json {
         println!(
             "{}",
-            json!({"health":health,"adapters":denyx_host::telemetry::adapters(),"telemetry":denyx_host::telemetry::level(),"mode":c.mode(),"policy_source":setup.revision.policy_source,"policy_revision":setup.revision.policy_revision,"effective_revision":setup.revision.effective_revision,"snapshot":setup.revision,"features":c.features,"policy":c.policy,"claude_hook_installed":installed,"coverage":coverage,"runtime_build":cfg!(feature="runtime")})
+            json!({"health":health,"adapters":denyx_host::telemetry::adapters(),"telemetry":denyx_host::telemetry::level(),"mode":c.mode(),"policy_source":setup.revision.policy_source,"policy_revision":setup.revision.policy_revision,"effective_revision":setup.revision.effective_revision,"snapshot":setup.revision,"features":c.features,"policy":c.policy,"native_hooks":connections,"claude_hook_installed":installed,"coverage":coverage,"runtime_build":cfg!(feature="runtime")})
         );
     } else {
         println!(
@@ -226,6 +239,11 @@ pub fn status(args: Status) -> Result<()> {
             installed,
             cfg!(feature = "runtime")
         );
+        for (host, enabled) in connections {
+            if host != "claude" && enabled {
+                println!("{host} native observer configured  true");
+            }
+        }
         for (f, on) in &c.features {
             println!("{:<12} {}", f.name(), if *on { "on" } else { "off" });
         }
@@ -248,13 +266,17 @@ pub fn status(args: Status) -> Result<()> {
     Ok(())
 }
 pub fn connect(args: Connection, install: bool) -> Result<()> {
-    wiring::change(&args.location.config, install)
+    let path = &args.location.config;
+    if install && path == Path::new(DEFAULT) && !path.try_exists()? {
+        init(Profile::Observe, path, None, false)?;
+    }
+    wiring::change(args.host, path, install)
 }
 pub fn history(args: Location) -> Result<()> {
     events::history(&args.config)
 }
-pub fn hook(path: &Path, request: &Value) -> Result<String> {
-    events::hook(&Setup::load(path)?, request)
+pub fn hook(path: &Path, request: &Value, host: NativeHost) -> Result<String> {
+    events::hook(&Setup::load(path)?, request, host)
 }
 
 #[derive(Debug, Args)]

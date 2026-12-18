@@ -4,11 +4,20 @@ use crate::{profile::fingerprint, team, AuditEvent, AuditStatus};
 use serde_json::{json, Value};
 
 pub fn adapters() -> Value {
-    json!({
-        "claude_hook":{"scope":"submitted_pre_tool_use","results":false,"effects":false},
+    let mut map = json!({
         "mcp":{"scope":"denyx_tools_only","results":true,"effects":true},
         "cli":{"scope":"denyx_runtime_only","results":false,"effects":true}
-    })
+    });
+    for name in [
+        "claude_hook",
+        "codex_hook",
+        "opencode_hook",
+        "hermes_hook",
+        "openclaude_hook",
+    ] {
+        map[name] = json!({"scope":"submitted_pre_tool_use","results":false,"effects":false});
+    }
+    map
 }
 fn default_level() -> &'static str {
     if team::identity().is_some_and(|id| id.managed) {
@@ -184,7 +193,13 @@ impl AuditEvent {
     pub(crate) fn annotate(&mut self, mode: &str, private: bool) {
         let hook = self.meta.kind == "hook_attempt";
         let adapter = if hook {
-            "claude_hook"
+            match self.meta.fields.get("adapter").and_then(Value::as_str) {
+                Some("codex_hook") => "codex_hook",
+                Some("hermes_hook") => "hermes_hook",
+                Some("opencode_hook") => "opencode_hook",
+                Some("openclaude_hook") => "openclaude_hook",
+                _ => "claude_hook",
+            }
         } else if crate::telemetry::is_mcp() {
             "mcp"
         } else {
@@ -200,7 +215,7 @@ impl AuditEvent {
             self.meta.instance_id.clone()
         };
         let request = match adapter {
-            "claude_hook" => self.meta.event_id.clone(),
+            _ if hook => self.meta.event_id.clone(),
             "mcp" => fingerprint(&self.task_id),
             _ => self.meta.instance_id.clone(),
         };

@@ -71,7 +71,7 @@ enum Command {
     Run(RunArgs),
     /// Start with --profile observe, or generate a legacy policy with --lang.
     Init(InitArgs),
-    /// Show active modules and Claude project hook coverage.
+    /// Show active modules and native project hook configuration.
     Status(modules::Status),
     /// Enable or disable one module.
     Feature(modules::FeatureArgs),

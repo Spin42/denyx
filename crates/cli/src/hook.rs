@@ -57,6 +57,9 @@ use serde_json::Value;
 
 #[derive(Parser, Debug)]
 pub struct HookArgs {
+    /// Native adapter. Non-Claude adapters support Observe only.
+    #[arg(long, value_enum, requires = "config")]
+    pub host: Option<crate::modules::NativeHost>,
     /// Opt in to a modular profile. Neutral decisions preserve host permissions.
     #[arg(long,conflicts_with_all=["policy","audit_log","daemon_socket","task_id"])]
     pub config: Option<PathBuf>,
@@ -175,7 +178,12 @@ fn execute(args: &HookArgs) -> Result<(), String> {
     let request: Value =
         serde_json::from_str(&input).map_err(|e| format!("malformed JSON on stdin: {e}"))?;
     if let Some(path) = &args.config {
-        let response = crate::modules::hook(path, &request).map_err(|e| format!("{e:#}"))?;
+        let response = crate::modules::hook(
+            path,
+            &request,
+            args.host.unwrap_or(crate::modules::NativeHost::Claude),
+        )
+        .map_err(|e| format!("{e:#}"))?;
         println!("{response}");
         return Ok(());
     }

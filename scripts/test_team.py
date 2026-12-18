@@ -308,6 +308,19 @@ class Team(unittest.TestCase):
             self.assertEqual("arguments" in start, expected == "diagnostic")
             self.assertEqual("error_category" in effect, expected == "diagnostic")
 
+    def test_native_audit_only(self):
+        self.cli("init")
+        self.cli("feature", "enable", "reporting")
+        for host, tool in [("codex", "Bash"), ("opencode", "bash"),
+                           ("hermes", "terminal"), ("openclaude", "Bash")]:
+            self.cli("hook", "--config", "denyx.config.toml", "--host", host,
+                     data=json.dumps({"tool_name": tool, "session_id": "demo"}))
+            event = self.events[-1]
+            self.assertEqual(event["adapter"], host + "_hook")
+            self.assertEqual(event["decision"], "not_evaluated")
+            self.assertEqual(event["capability"], "subprocess.exec")
+            self.assertFalse(event["coverage"]["results"])
+
     def test_envelope(self):
         self.cli("init", "--profile", "protect", "--remote-policy")
         self.cli("feature", "enable", "reporting")

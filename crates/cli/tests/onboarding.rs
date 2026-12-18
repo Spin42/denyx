@@ -376,3 +376,147 @@ fn modular_init_can_select_an_existing_policy() {
     assert_eq!(p.read("reviewed.toml"), policy);
     assert!(!p.0.join("policy.toml").exists());
 }
+
+#[test]
+#[cfg(unix)]
+fn native_observers_preserve_permissions_and_attribute_attempts() {
+    let p = Project::new();
+    p.ok(&["init"]);
+    for (host, file, tool, cap) in [
+        ("codex", ".codex/hooks.json", "Bash", "subprocess.exec"),
+        (
+            "openclaude",
+            ".openclaude/settings.local.json",
+            "Read",
+            "fs.read",
+        ),
+        ("hermes", ".hermes/config.yaml", "write_file", "fs.write"),
+        (
+            "opencode",
+            ".opencode/plugins/denyx-observe.js",
+            "read",
+            "fs.read",
+        ),
+    ] {
+        p.ok(&["connect", host]);
+        let original = p.read(file);
+        p.ok(&["connect", host]);
+        assert_eq!(original, p.read(file));
+        assert_eq!(p.status()["native_hooks"][host], true);
+        let payload = json!({"session_id":"private-id","tool_name":tool,"tool_input":{"file_path":"private-path","content":"private-body"}});
+        neutral(p.invoke(
+            &["hook", "--config", "denyx.config.toml", "--host", host],
+            &payload.to_string(),
+        ));
+        let log = p.read(".denyx/events.jsonl");
+        assert!(!log.contains("private"));
+        let e: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(e["adapter"], format!("{host}_hook"));
+        assert_eq!(e["decision"], "not_evaluated");
+        assert_eq!(e["enforced"], false);
+        assert_eq!(e["outcome"], "unknown");
+        assert_eq!(e["coverage"]["results"], false);
+        assert_eq!(e["capability"], cap);
+        assert!(p.ok(&["history"]).contains(host));
+        assert!(!p
+            .invoke(&["profile", "switch", "protect"], "")
+            .status
+            .success());
+        assert_eq!(p.status()["mode"], "observe");
+        assert!(!p.0.join("policy.toml").exists());
+        p.ok(&["disconnect", host]);
+        assert_eq!(p.status()["native_hooks"][host], false);
+    }
+    p.ok(&["audit", "verify", ".denyx/events.jsonl"]);
+    p.ok(&["profile", "switch", "protect"]);
+    assert!(!p.invoke(&["connect", "codex"], "").status.success());
+    assert!(!p
+        .invoke(
+            &["hook", "--config", "denyx.config.toml", "--host", "codex"],
+            r#"{"tool_name":"Bash"}"#
+        )
+        .status
+        .success());
+}
+
+#[test]
+#[cfg(unix)]
+fn native_observers_do_not_replace_unrelated_settings() {
+    let p = Project::new();
+    p.ok(&["init"]);
+    for (host, file, contents) in [
+        (
+            "codex",
+            ".codex/hooks.json",
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo kept"}]}]}}"#,
+        ),
+        (
+            "openclaude",
+            ".openclaude/settings.local.json",
+            r#"{"permissions":{"deny":["Bash"]}}"#,
+        ),
+        (
+            "hermes",
+            ".hermes/config.yaml",
+            "# keep this comment\nmodel: existing\n",
+        ),
+    ] {
+        let path = p.0.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, contents).unwrap();
+        p.ok(&["connect", host]);
+        p.ok(&["disconnect", host]);
+        if host == "hermes" {
+            assert_eq!(p.read(file), contents);
+        } else {
+            assert_eq!(
+                serde_json::from_str::<Value>(&p.read(file)).unwrap(),
+                serde_json::from_str::<Value>(contents).unwrap()
+            );
+        }
+    }
+    let file = ".opencode/plugins/denyx-observe.js";
+    fs::create_dir_all(p.0.join(".opencode/plugins")).unwrap();
+    fs::write(p.0.join(file), "existing plugin").unwrap();
+    assert!(!p.invoke(&["connect", "opencode"], "").status.success());
+    p.ok(&["disconnect", "opencode"]);
+    assert_eq!(p.read(file), "existing plugin");
+}
+
+#[test]
+#[cfg(unix)]
+fn first_connection_initializes_observation_and_keeps_existing_config() {
+    let p = Project::new();
+    p.ok(&["connect", "codex"]);
+    assert_eq!(p.status()["mode"], "observe");
+    assert!(!p.0.join("policy.toml").exists());
+    let config = p.read("denyx.config.toml");
+    p.ok(&["connect", "claude"]);
+    assert_eq!(config, p.read("denyx.config.toml"));
+    assert!(p.status()["native_hooks"]["codex"].as_bool().unwrap());
+    assert!(p.status()["native_hooks"]["claude"].as_bool().unwrap());
+}
+
+#[test]
+#[cfg(unix)]
+fn refuse_symlinks_and_leave_unrelated_settings_alone() {
+    let p = Project::new();
+    p.ok(&["init"]);
+    std::os::unix::fs::symlink(&p.0, p.0.join(".codex")).unwrap();
+    assert!(!p.invoke(&["connect", "codex"], "").status.success());
+    assert!(!p.0.join("hooks.json").exists());
+    p.ok(&["connect", "claude"]);
+    p.ok(&["disconnect", "claude"]);
+}
+
+#[test]
+#[cfg(unix)]
+fn disconnect_preserves_later_hermes_hooks() {
+    let p = Project::new();
+    p.ok(&["connect", "hermes"]);
+    let file = ".hermes/config.yaml";
+    let edited = p.read(file) + "  post_tool_call:\n    - command: echo ok\n";
+    fs::write(p.0.join(file), &edited).unwrap();
+    assert!(!p.invoke(&["disconnect", "hermes"], "").status.success());
+    assert_eq!(p.read(file), edited);
+}

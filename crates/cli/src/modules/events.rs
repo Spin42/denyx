@@ -1,6 +1,6 @@
 //! A PreToolUse attempt has no execution outcome. The adapter may veto
 //! or ask, but it never grants permission on behalf of the host.
-use super::{read, Feature, Setup};
+use super::{read, Feature, NativeHost, Setup};
 use anyhow::{bail, ensure, Context, Result};
 use denyx_host::profile::{destinations, fingerprint};
 use denyx_host::{AuditEvent, AuditStatus};
@@ -12,7 +12,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn capability(name: &str) -> &'static str {
+fn capability(host: NativeHost, name: &str) -> &'static str {
+    match (host, name) {
+        (NativeHost::Hermes, "read_file" | "search_files")
+        | (NativeHost::Opencode, "read" | "glob" | "grep" | "list") => return "fs.read",
+        (NativeHost::Hermes, "write_file" | "patch")
+        | (NativeHost::Opencode, "write" | "edit" | "apply_patch")
+        | (NativeHost::Codex, "apply_patch" | "apply_patch_tool") => return "fs.write",
+        (NativeHost::Hermes, "terminal")
+        | (NativeHost::Opencode, "bash")
+        | (NativeHost::Codex, "shell" | "shell_command" | "exec_command") => {
+            return "subprocess.exec"
+        }
+        (NativeHost::Opencode, "webfetch") => return "net.http_get",
+        _ => {}
+    }
     match name {
         "Read" | "NotebookRead" | "Glob" | "Grep" => "fs.read",
         "Write" | "NotebookEdit" | "Edit" | "MultiEdit" => "fs.write",
@@ -88,14 +102,19 @@ fn evaluate<'a>(
     }
 }
 
-pub(super) fn hook(setup: &Setup, request: &Value) -> Result<String> {
+pub(super) fn hook(setup: &Setup, request: &Value, host: NativeHost) -> Result<String> {
     let start = std::time::Instant::now();
     ensure!(
         setup.enabled(Feature::Observe),
         "native observation disabled for this profile"
     );
     let name = request["tool_name"].as_str().context("missing tool_name")?;
-    let cap = capability(name);
+    ensure!(
+        host == NativeHost::Claude || !setup.enabled(Feature::Policy),
+        "{} adapter supports observation only",
+        host.name()
+    );
+    let cap = capability(host, name);
     setup.revision.acknowledge()?;
     let mut evidence = None;
     let verdict = evaluate(setup, name, &request["tool_input"], cap, &mut evidence);
@@ -110,6 +129,7 @@ pub(super) fn hook(setup: &Setup, request: &Value) -> Result<String> {
     };
     let session = request["session_id"]
         .as_str()
+        .filter(|s| !s.is_empty())
         .map(fingerprint)
         .unwrap_or_else(|| "unknown".into());
     let mut event = AuditEvent {
@@ -129,6 +149,10 @@ pub(super) fn hook(setup: &Setup, request: &Value) -> Result<String> {
         },
         detail: json!({"source":"pre_tool_use","decision":decision,"mode":setup.config.mode(),"enforced":enforcing,"outcome":"unknown"}),
     };
+    event
+        .meta
+        .fields
+        .insert("adapter".into(), json!(format!("{}_hook", host.name())));
     let check = match verdict {
         Verdict::Refuse(check) => check,
         Verdict::Approval => "approval",
@@ -170,14 +194,22 @@ pub(super) fn history(path: &Path) -> Result<()> {
             .as_str()
             .map(String::from)
             .unwrap_or_else(|| format!("{:?}", event.status));
+        let adapter = event
+            .meta
+            .fields
+            .get("adapter")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .trim_end_matches("_hook")
+            .to_string();
         *counts
-            .entry((event.task_id, event.capability, decision))
+            .entry((adapter, event.task_id, event.capability, decision))
             .or_insert(0_u64) += 1;
     }
-    println!("Session  Capability  Decision  Count");
-    for ((id, cap, decision), count) in counts {
+    println!("Adapter  Session  Capability  Decision  Count");
+    for ((adapter, id, cap, decision), count) in counts {
         println!(
-            "{:?}  {:?}  {:?}  {count}",
+            "{adapter:?}  {:?}  {:?}  {:?}  {count}",
             id.chars().take(12).collect::<String>(),
             cap,
             decision
