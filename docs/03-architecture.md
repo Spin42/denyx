@@ -9,7 +9,7 @@ runtime calls have different evidence and enforcement paths.
 
 | Entry point | Decision | Evidence |
 |---|---|---|
-| `denyx hook --config` | Observe skips policy, Advisor evaluates it and Protect can ask or veto. | A submitted attempt with unknown host outcome. |
+| `denyx hook --config` | All five [native adapters](onboarding.md) support Observe without policy. On Claude Code, Advisor evaluates policy and Protect can ask or veto. | A submitted attempt with unknown host outcome. |
 | `denyx run --config` | Protect or Strict runs the script under policy. | Recorded runtime effects. |
 | `denyx-mcp --config` | The runtime checks Denyx tools on behalf of an MCP client. | A decoded call can produce a request, multiple effects and a result. |
 | `denyx-mcp --managed` | The worker requires an online signed assignment and local queue admission. | Worker events and receipts, subject to delivery gaps. |

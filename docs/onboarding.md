@@ -5,35 +5,42 @@ every mode. Which operations Denyx sees depends on how you connect it.
 
 ## Observe a native session
 
-From the repository root, install the CLI without the Starlark interpreter
-or Wasmtime. This build supports native hooks through Protect.
+Follow the [quickstart](../README.md#quickstart) or use the [checkout build](07-install.md#audit-and-native-hooks). From the root of a trusted project, run `denyx connect` with the agent name below. This creates `denyx.config.toml` in Observe mode if absent. Existing configurations keep their settings. Check `denyx status` before connecting an existing project.
+
+| Command | Project file | What to check after restarting |
+|---|---|---|
+| `denyx connect codex` | `.codex/hooks.json` | Trust the project and review the [PreToolUse command](https://developers.openai.com/codex/hooks) in `/hooks`. An untrusted command can be skipped. |
+| `denyx connect claude` | `.claude/settings.local.json` | Check [PreToolUse](https://code.claude.com/docs/en/hooks) in `/hooks`. In a local test `--bare` skipped the hook. |
+| `denyx connect openclaude` | `.openclaude/settings.local.json` | Check that the session loads project settings and PreToolUse. |
+| `denyx connect opencode` | `.opencode/plugins/denyx-observe.js` | Check [plugin loading](https://opencode.ai/docs/plugins/) and startup errors. This plugin submits only the tool name and session ID. |
+| `denyx connect hermes` | `.hermes/config.yaml` | Use the separate home below and review hook consent. |
+
+Ask for a harmless file read, then run `denyx history`. Look for the adapter name, a shortened session hash, `fs.read` or `subprocess.exec`, and `not_evaluated`. History groups matching requests. The underlying log is `.denyx/events.jsonl`. A shell request does not reveal what the shell did. A log or configuration error can interrupt a request, even in Observe.
+
+If history is empty, check `denyx status --json` in the same directory. The `native_hooks` map checks exact settings on disk. It cannot confirm that a session loaded them. Make sure local audit is on, restart the client and verify it actually used a tool. An empty log cannot establish inactivity.
+
+Run `denyx disconnect codex` (replace `codex` with your adapter) before moving the project or executable. Settings contain absolute paths. Restart the client. Disconnect leaves the operator file, prior history and unrelated settings in place. Keep these local files out of version control.
+
+### Hermes
+
+Use a fresh, private test directory. Hermes stores session data and potentially credentials in its home. Do not use a shared checkout or commit this directory. This example leaves your usual home alone, so you may need to configure the provider again.
 
 ```sh
-cargo install --locked --path crates/cli --no-default-features
+denyx connect hermes
+HERMES_HOME="$PWD/.hermes" hermes
 ```
 
-In the project you want to monitor, run these commands on a POSIX host.
+Review the `pre_tool_call` command before granting consent. Automatic setup refuses to merge an existing Hermes hooks section.
 
-```sh
-denyx init
-denyx connect claude
-denyx status
-```
+### What was tested
 
-Initialization writes only `denyx.config.toml`. Connection adds a
-[Claude Code PreToolUse hook](https://code.claude.com/docs/en/hooks)
-to `.claude/settings.local.json`, preserving other entries. It records
-absolute paths. Disconnect before moving the project or the executable.
-Restart Claude Code, check `/hooks`, ask for a harmless file read, then run
-`denyx history`. A submitted read should appear as `fs.read not_evaluated`.
-History groups by a shortened session or task hash, capability and decision.
-
-`denyx status --json` checks the configuration and the exact generated
-hook entry. It cannot tell whether a live session loaded the hook. In a
-local fixture, Claude Code with `--bare` skipped the project hook.
-An empty history proves nothing about activity outside this channel.
+One headless Linux session per client used a local model stub to request a harmless file read. Codex submitted a shell command after hook approval. Claude Code, OpenClaude, Hermes and OpenCode submitted file reads. Each session produced one matching history entry. This checks client delivery for those requests only. Interactive choices, other tools and host versions can change coverage.
 
 ## Add policy evaluation before blocking
+
+Only Claude Code supports native Advisor and Protect here. Disconnect the other native observers before enabling policy in this configuration. For other clients, [route work through the runtime](#use-the-same-policy-for-scripts) and restrict alternate routes.
+
+![Claude Code can submit a request to record, preview a denial or enforce it.](../assets/request-modes.svg)
 
 ```sh
 denyx feature enable policy
@@ -140,8 +147,8 @@ tail. Keep independent checkpoints for continuity. Hook records describe
 attempts only. Runtime records use the runtime's event status. Modular
 events retain timing, step, capability, mode, source and a SHA-256 digest
 of the session or task identifier when supplied. Guessable identifiers
-can be recovered by comparison. Arguments, paths, output and raw tool
-names are omitted from modular events. Host logs and diagnostics are separate.
+can be recovered by comparison. Default minimal hook events omit arguments, paths, output and raw tool
+names. Review [telemetry levels](server-protocol.md) before enabling diagnostics. Host logs and diagnostics are separate.
 
 To forward events, use enrollment or set `DENYX_AUDIT_URL` in the environment of the CLI
 and host process, then run `denyx feature enable reporting`. Use HTTPS.

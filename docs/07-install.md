@@ -23,8 +23,8 @@ cargo install --locked --path crates/cli --no-default-features
 denyx init --help
 ```
 
-This smaller build supports Observe, Advisor and Protect on the native
-hook path. It omits Starlark and Wasmtime. Continue in a trusted project
+This smaller build supports Observe on all five native adapters.
+Advisor and Protect apply to the Claude Code hook only. It omits Starlark and Wasmtime. Continue in a trusted project
 with [onboarding](onboarding.md). You do not need MCP, a model server
 or a central service for local history.
 

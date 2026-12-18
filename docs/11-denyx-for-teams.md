@@ -2,7 +2,8 @@
 
 For [central audit without policy enforcement](agent-workflows.md#audit-only),
 configure reporting alone. Enrollment below is an alternative for clients
-using a compatible identity service.
+using a compatible identity service. All five [native observers](onboarding.md)
+can report requests. Native policy evaluation is limited to Claude Code.
 
 This guide assumes access to a service implementing the [producer protocol](server-protocol.md). The reference server and dashboard are private. Standalone use requires neither service.
 

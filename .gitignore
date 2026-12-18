@@ -21,6 +21,9 @@ Thumbs.db
 .claude/
 .cursor/
 .opencode/
+.openclaude/
+.hermes/
+.codex/hooks.json
 .aider*
 
 # Denyx's per-project state. The audit log is hash-chained JSONL

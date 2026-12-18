@@ -5,15 +5,15 @@ The [Denyx](https://github.com/Spin42/denyx) CLI supports recording agent reques
 ## Audit without enforcement
 
 From the repository root, install the checkout CLI. In a trusted POSIX
-project, connect the Claude Code hook and restart the host.
+project, choose `codex`, `claude`, `opencode`, `openclaude` or `hermes`.
+See [client setup](https://github.com/Spin42/denyx/blob/main/docs/onboarding.md) for hook consent and the separate Hermes home.
 
 ```sh
 cargo install --locked --path crates/cli --no-default-features
 # Change to the project you want to observe.
-denyx init
-denyx connect claude
-denyx status
-# After restarting the host and submitting a request
+denyx connect codex
+codex
+# Check /hooks, approve the reviewed hook, ask for a file read, then exit.
 denyx history
 ```
 

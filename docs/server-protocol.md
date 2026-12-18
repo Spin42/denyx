@@ -150,7 +150,7 @@ and does not perform full JSON Schema validation on every insert.
 | `rule_id` | Stable category such as `filesystem.capability` or `filesystem.resource`. It cannot identify an individual TOML line. |
 | `status`, `outcome` | Request outcome starts null. Hook execution stays unknown. Effects report their status and tool results carry success or an error class. |
 | `policy_revision`, `effective_revision` | Remote body hash or loaded local snapshot hash, with a second digest for layered mode. Failed refresh uses source `unavailable` and an empty revision. |
-| `adapter`, `coverage` | Scope of observed calls and availability of results and effects. The registered harness label does not expand coverage. |
+| `adapter`, `coverage` | Native `claude_hook`, `codex_hook`, `openclaude_hook`, `opencode_hook` and `hermes_hook` identify submitted attempts only. Scope of observed calls and availability of results and effects. The registered harness label does not expand coverage. |
 
 | Adapter | Submitted work visible to Denyx | Outside coverage |
 |---|---|---|

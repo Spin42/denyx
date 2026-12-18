@@ -21,7 +21,7 @@ denyx history
 
 The hook returns `{}`. It records `fs.read`, `not_evaluated` and an unknown
 outcome. This synthetic request does not read a file. Verify delivery from
-a live host separately after `denyx connect claude` and a host restart.
+a [live host](../README.md#quickstart) after connecting and restarting it.
 A native Bash request is one attempt. It cannot enumerate the commands or
 files a shell subsequently uses. Unrecognized tools appear as `unmapped`.
 
@@ -57,7 +57,8 @@ A stolen producer token can be used to fabricate reports. See the
 
 ## Shared policy
 
-A team can test one proposed policy on several workstations while continuing
+For native policy evaluation, use Claude Code and disconnect other native
+observers from this configuration. A team can test one proposed policy on several workstations while continuing
 to collect observations elsewhere. With an existing Observe configuration,
 provide a compatible policy endpoint to the client and host processes.
 

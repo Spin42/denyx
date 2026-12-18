@@ -4,6 +4,8 @@
 evidence survives it. [Where Denyx fits](comparison.md) compares the
 runtime with broader policy, gateway and guardrail projects.
 
+[Try a real agent](../README.md#quickstart) with Codex, Claude Code, OpenCode, OpenClaude or Hermes.
+
 ## Choose a workflow
 
 | I want to… | Start here |

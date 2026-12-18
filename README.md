@@ -1,30 +1,68 @@
 # Denyx
 
-**Denyx helps teams control what AI agents can do and audit the tools they use.** Whether developers use coding assistants or agents run in automated workflows, you can apply your existing access rules and investigate what happened when something goes wrong.
+Ask an AI agent to clean up a build folder and it might delete the wrong directory. Give it your access and it can erase work you haven’t backed up. In an overnight job, nobody may see the mistake until morning. When someone investigates, can you show which actions the agent requested and whether they followed your rules?
 
-Denyx works with **Codex, Claude Code, OpenCode, Hermes, OpenClaude**
-and other agents that can call its tools. You can also run scripts through
-Denyx directly. [Coverage depends on how you connect each agent](docs/agent-workflows.md#reading-a-combined-trail).
-
-Consider two agents working on the same release. The reviewer needs the
-private test report. The writer only needs public material. With Denyx,
-you can give each agent different access, even within the same automated job.
+**Denyx lets you set limits for each agent and audit the tools it asks to use.** It checks operations it runs against your rules. For example, two agents working on the same release can get different answers when they ask to read a private report.
 
 ![The reviewer can read the test report. The documentation writer can read public files only, so the same report is denied.](assets/job-permissions.svg)
 
-**You can also start with auditing alone.** The [Claude Code integration](docs/onboarding.md)
-can record requests without changing permissions. Across agents, Denyx
-checks and records the operations they run through its tools.
+You can also **record requests without restricting the agent**. To prevent damage, route the work through Denyx and close other paths, such as an unrestricted shell. If you need to show that a team followed an access policy, the rule, decision and result of an enforced operation can support that review. A log alone cannot prove regulatory compliance.
 
-[Evaluate Denyx for your team](#what-to-test-in-a-pilot) · [Try it locally](#quickstart) · [Security limits](#security-and-project-status)
+[Try your agent](#quickstart) · [Test a policy](docs/08-quickstart.md) · [Evaluate a rollout](#what-to-test-in-a-pilot)
+
+## Quickstart
+
+See a tool request from your own coding agent. Use a trusted Git project with a harmless `README.md`, no existing Denyx setup, and an agent you already use. You’ll need a POSIX shell and [current Rust and Cargo](docs/07-install.md). Install the monitoring CLI once from GitHub.
+
+```sh
+cargo install --locked --git https://github.com/Spin42/denyx.git denyx-cli --no-default-features
+```
+
+**Connect and launch one agent** from the project root. For example, with Codex, run
+
+```sh
+denyx connect codex
+codex
+```
+
+For another agent, use the matching pair instead.
+
+| Agent | Connect | Launch |
+|---|---|---|
+| Claude Code | `denyx connect claude` | `claude` |
+| OpenCode | `denyx connect opencode` | `opencode` |
+| OpenClaude | `denyx connect openclaude` | `openclaude` |
+| Hermes | `denyx connect hermes` | [Use a separate Hermes home](docs/onboarding.md#hermes) |
+
+Review the project and hook before trusting them. **In Codex, open `/hooks` and approve the Denyx command** if pending. Start a fresh session after changing trust. Then give your agent a task.
+
+> Use a tool to read the first line of README.md and tell me what it says. Don’t change any files.
+
+Run `denyx history` in another terminal in the same folder, or after exiting the agent. Here’s one example from Codex.
+
+```text
+Adapter  Session  Capability  Decision  Count
+"codex"  "15ecd358d070"  "subprocess.exec"  "not_evaluated"  1
+```
+
+Codex asked to run a shell command. A dedicated file reader shows up as `fs.read`. **`not_evaluated` means Denyx recorded the request without applying a policy.** It does not tell you whether the command succeeded. Session IDs and counts vary.
+
+No entry? [Check the connection](docs/onboarding.md#observe-a-native-session). To stop recording, run `denyx disconnect codex` (substitute your agent) and restart it. Keep the generated settings and local history private.
+
+**Want to see Denyx block something?** [Run the two-read example](docs/08-quickstart.md) with the full runtime. The first read succeeds and the second is denied. No agent or API key is needed.
+
+## Apply your existing rules to automated work
+
+Suppose your release process requires a human to approve publication. Let the reviewer read the test report and the writer draft release notes from public files. Keep publishing credentials with the approved release step so neither agent can publish on its own.
+
+[Try both roles locally](docs/agent-workflows.md#try-both-roles-locally). In a shared deployment, a trusted launcher selects the agent’s identity and a compatible service can distribute centrally approved policies. Keep policies and credentials beyond the agent’s reach.
 
 ## When something goes wrong
 
 Imagine a draft includes information from a private report. Did the assistant
 ask to read that file? Was the request denied? Did a read actually succeed?
 
-- **On a developer’s computer**, the Claude Code connection records
-  requests and Denyx’s decisions. You can see that a session requested
+- **On a developer’s computer**, native connections record requests. You can see that a session requested
   a file read, edit or command. The default record omits filenames and
   command text. It cannot confirm which file was opened or whether the
   command ran.
@@ -37,24 +75,11 @@ ask to read that file? Was the request denied? Did a read actually succeed?
 Denyx only sees work routed through it. A gap in the record cannot establish
 that nothing happened.
 
-## Apply your existing rules to automated work
-
-If your process requires a person to approve publication, keep the publishing
-credentials with the approved release step. A developer can translate the
-file access rules into a Denyx policy for each agent. The team keeps its
-existing approval process. Denyx does not interpret a company handbook or
-certify compliance.
-
-[Try both roles locally](docs/agent-workflows.md#try-both-roles-locally).
-For ongoing enforcement, the software starting the job must select the
-right identity and prevent agents from using other routes to the files.
-
 ## What to test in a pilot
 
 1. **Start on one computer.** [Run the same task under two policies](docs/agent-workflows.md#try-both-roles-locally)
    and check that only the reviewer can read the report. No account or central service is required.
-2. **Check the connection.** Ask your agent to read a harmless file through
-   Denyx. Confirm the request appears in the log and check whether the
+2. **Check the connection.** Ask your agent to read a harmless file. Confirm the request appears in the log and check whether the
    agent can reach the same file through other tools.
 3. **Decide whether you need shared oversight.** Teams can send records
    to one place and distribute common rules independently. Compare the
@@ -66,89 +91,10 @@ Central reporting needs a compatible receiver. Centrally assigned agent
 permissions need a managed service and a protected worker. The reference
 service and dashboard are private and are not included in this repository.
 
-## Quickstart
-
-For **any agent**, [try the local runtime](docs/08-quickstart.md) to see how
-Denyx checks each file read. For **audit only**, follow the example below.
-
-### Record a request, preview a rule, then enforce it
-
-This example uses the three modes of the Claude Code hook. It simulates a
-request without starting Claude Code, opening a private file or changing
-your assistant’s settings.
-
-![The Claude Code hook can record the request, flag a rule violation without blocking it, or ask Claude Code to block it.](assets/request-modes.svg)
-
-From the root of this checkout on a POSIX host with current Rust and Cargo,
-install the lightweight CLI. This installs a binary named `denyx`. If you
-already use the [full runtime](docs/07-install.md#full-runtime) from this
-checkout, skip the install.
-
-```sh
-cargo install --locked --path crates/cli --no-default-features
-```
-
-**1. Record a request.** Start in a fresh directory. This simulates a
-Claude Code PreToolUse event. The hook processes the request without
-opening `private.txt` or changing your host settings.
-
-```sh
-mkdir denyx-demo
-cd denyx-demo
-denyx init
-printf '%s\n' '{"session_id":"demo","tool_name":"Read","tool_input":{"file_path":"private.txt"}}' > request.json
-denyx hook --config denyx.config.toml < request.json
-```
-
-Expect `fs.read not_evaluated` and a neutral `{}` response. For a live
-audit-only setup, run `denyx init` and `denyx connect claude` in a trusted
-project, restart Claude Code, check `/hooks` and inspect `denyx history`.
-[Onboarding](docs/onboarding.md) covers disconnecting and troubleshooting.
-
-**2. Preview a rule.** In the demo directory, enable the starter policy.
-It permits reads of `inputs/*.txt`. The requested file is outside that grant.
-
-```sh
-denyx feature enable policy
-denyx hook --config denyx.config.toml < request.json
-```
-
-Expect `fs.read would_deny`. The hook still returns `{}`. The host keeps
-its own permission checks.
-
-**3. Enforce the rule.** Review `policy.toml`, then repeat the request.
-The second command is expected to exit with code 2.
-
-```sh
-denyx profile switch protect
-denyx hook --config denyx.config.toml < request.json
-```
-
-Inspect the three attempts and verify the local log.
-
-```sh
-denyx history
-denyx audit verify .denyx/events.jsonl
-```
-
-```text
-Session         Capability  Decision         Count
-"2a97516c354b"  "fs.read"   "deny"           1
-"2a97516c354b"  "fs.read"   "not_evaluated"  1
-"2a97516c354b"  "fs.read"   "would_deny"     1
-OK: 3 entries, chain valid (last seq = 3).
-```
-
-History groups decisions. It does not show chronological order. The
-default hook record omits filenames, arguments and output. A missing hook
-leaves gaps, and configuration or log errors can interrupt a request.
-The demo created only local project files and installed no live hook.
-
 ## What developers can check
 
 Denyx ships a command-line tool and a server for the Model Context Protocol
-(MCP), which lets AI assistants call tools. The Claude Code hook sees requests
-before execution. The Denyx runtime can also execute a script and check
+(MCP), which lets AI assistants call tools. All five native connections support observation. Only the Claude Code hook also supports [previewing and enforcing rules](docs/onboarding.md#add-policy-evaluation-before-blocking) on native requests. The Denyx runtime can also execute a script and check
 the operations inside it.
 
 ### One tool call, two decisions

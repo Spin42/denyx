@@ -25,7 +25,7 @@ effects. A failed second read leaves the first read in the history. The
   permissions. Observe requires no policy. Session hashes and capability
   counts support review without storing a transcript.
 - **A team** can forward events from several producers, then evaluate a
-  candidate policy in Advisor. Group decisions by policy revision and
+  candidate policy in Advisor on Claude Code. Group decisions by policy revision and
   adapter. Compare the same type of request before and after a rule change.
   A drop in events can also mean a disconnected hook.
 - **A workflow owner** can give two agents in one job different signed

@@ -109,7 +109,8 @@ Read these honestly. **Each is a real gap, not a hypothetical.**
   requires independent protection and retention. Blocking admission cannot
   undo completed effects or guarantee that a relay eventually delivers them.
 - **Missing hook coverage and permissive host access.** [Observe and Advisor](onboarding.md)
-  leave policy decisions to the host. Protect inspects submitted arguments
+  leave permission decisions to the host. Only Claude Code supports native
+  Advisor and Protect. Protect inspects submitted arguments
   and cannot confine native effects or apply runtime output filtering.
   Strict covers scripts only. Other tools, untrusted settings changes,
   skipped hooks and unreported calls remain outside these guarantees.

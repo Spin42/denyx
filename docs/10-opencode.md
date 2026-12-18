@@ -2,6 +2,10 @@
 
 > ← [Back to docs README](README.md)
 
+For audit only, run `denyx connect opencode` and restart OpenCode. The
+[project plugin](onboarding.md) observes native requests. The rest of
+this guide covers a separate MCP setup for runtime enforcement.
+
 [opencode](https://opencode.ai/) is an open-source agentic IDE with an
 MCP-aware tool surface. The Denyx integration shape is the same as
 Claude Code's: launch `denyx-mcp` as a project-level MCP server and
