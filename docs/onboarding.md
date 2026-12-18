@@ -93,14 +93,17 @@ file. Remote selection never falls back to local rules on a failed fetch.
 Use `denyx status --json` to inspect the source and revision loaded by the
 CLI. MCP keeps a separate in-memory snapshot and refreshes on tool requests
 after 300 seconds by default. Restart MCP to change the operator configuration.
-The [team guide](11-denyx-for-teams.md) includes a local demo and explains
-how to search decisions by policy digest.
+The [team guide](11-denyx-for-teams.md) explains enrollment and delivery.
+See [agent workflows](agent-workflows.md) for audit-only deployments.
 
 ## Use the same policy for scripts
 
 Build the full binaries from the repository root, then use them in the project.
+The commands below assume a reviewed script and policy. For a self-contained
+example, start in a fresh directory with [the two-read walkthrough](08-quickstart.md).
 
 ```sh
+rustup target add wasm32-wasip1
 bash scripts/build-runtime-starlark.sh
 cargo install --locked --path crates/cli
 cargo install --locked --path crates/mcp
@@ -109,7 +112,8 @@ cargo install --locked --path crates/mcp
 ```sh
 denyx disconnect claude
 denyx profile switch strict
-denyx run --config denyx.config.toml example.star
+# Use a reviewed script, such as report.star from the quickstart.
+denyx run --config denyx.config.toml report.star
 # Or configure the MCP client to launch this command over stdio.
 denyx-mcp --config denyx.config.toml
 ```

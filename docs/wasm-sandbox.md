@@ -3,9 +3,9 @@
 > ← [Back to docs README](README.md) · [Threat model](04-security-threat-model.md) · [Policy file](06-policy-file.md)
 
 This doc covers the wasmtime-sandboxed Starlark runner that ships with
-Denyx. As of v0.4.0 it is the **default** runtime; pass `--no-wasm` on
-`denyx run` or `denyx-mcp` to opt out and select the legacy in-process
-path. Pentest evidence supporting the promotion is in the
+Denyx. Profile and managed execution require Wasm. Standalone legacy
+`denyx run` and `denyx-mcp` accept `--no-wasm` to select the in-process
+runner. See [later regression findings](hardening-review.md). Pentest evidence supporting the promotion is in the
 [Round 2 (LLM-driven) re-run](#round-2-llm-driven-re-run) section below.
 The pentest panel was Sonnet + Opus; results don't generalise past the
 panel.

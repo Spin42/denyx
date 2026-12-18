@@ -2,6 +2,12 @@
 
 > ← [Back to docs README](README.md) · [Policy file: subprocess is a privilege boundary](06-policy-file.md#subprocess-is-a-privilege-boundary)
 
+> **Historical evaluation.** The measurements below describe the initial
+> backend. Current confined children do not inherit HTTP grants. The Linux
+> launcher combines Landlock with seccomp and requests parent-death signaling
+> for the direct child. See [follow-up tests](hardening-review.md) for ABI,
+> deadline and process-group limits.
+
 ## Why this exists
 
 `[subprocess].sandbox = "bwrap"` is Denyx's only OS-level isolation for

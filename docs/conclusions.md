@@ -6,7 +6,7 @@ are not Sigil-specific; they are inputs for the next project on
 
 > **Status (2026-05-04): Sigil experiment closed.**
 >
-> - Project retrospective: [`SIGIL_RESULT.md`](../sigil/papers/SIGIL_RESULT.md) (sibling repo)
+> - Project retrospective: `sigil/papers/SIGIL_RESULT.md` (historical sibling repository, outside this checkout)
 > - Next-project plan: [`./project-plan.md`](./project-plan.md) — Starlark-dialect host with capability-typed effects, runtime verifier, and audit logging. Designed to make "agent deletes production database" structurally impossible.
 > - This file remains the strategic-conclusions reference; the
 >   project-plan.md is the actionable next-steps doc.

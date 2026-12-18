@@ -9,7 +9,8 @@ capability-typed builtins (`fs.read`, `net.http_get`,
 `subprocess.exec`, `env.read`, ...), enforces the
 [`Policy`](https://docs.rs/denyx-policy) at every effecting call,
 runs a pre-execution verifier that rejects scripts referencing
-forbidden capabilities, and emits a hash-chained audit log.
+forbidden capabilities, and sends events to the configured sink.
+The default embedding sink discards events.
 
 ## When to depend on this crate
 
@@ -27,27 +28,21 @@ out-of-the-box MCP server (Claude Code, opencode, etc.), install
 
 ## Quick example
 
-```rust,ignore
-use denyx_host::{Runner, JsonlAuditSink, AllowAllConfirm};
-use denyx_policy::{Policy, PolicyFile};
-use std::{path::PathBuf, sync::Arc};
+Use an existing, reviewed policy that permits reading `src/main.rs`.
+This function uses the default runtime feature and sends events to stderr.
+Choose a file sink for a local hash chain.
 
-let policy = Policy::from_file(
-    PolicyFile::from_toml_str(r#"
-        [filesystem]
-        read_allow = ["src/**"]
-    "#)?,
-    PathBuf::from("."),
-)?;
+```rust
+use denyx_host::{JsonlAuditSink, Policy, WasmRunner};
+use std::{path::Path, sync::Arc};
 
-let runner = Runner::builder()
-    .policy(policy)
-    .audit_sink(Arc::new(JsonlAuditSink::stdout()))
-    .confirm_hook(Arc::new(AllowAllConfirm))
-    .build()?;
-
-runner.run(r#"print(fs.read("src/main.rs"))"#)?;
-# Ok::<(), Box<dyn std::error::Error>>(())
+fn review() -> Result<(), Box<dyn std::error::Error>> {
+    let policy = Policy::load(Path::new("policy.toml"))?;
+    let runner = WasmRunner::new(policy)
+        .with_audit(Arc::new(JsonlAuditSink::stderr()));
+    runner.run("review", r#"print(fs.read("src/main.rs"))"#, "review.star")?;
+    Ok(())
+}
 ```
 
 ## Status

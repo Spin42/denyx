@@ -5,14 +5,10 @@
 A portable, tool-agnostic format for declaring what an autonomous (or
 semi-autonomous) coding agent is permitted to do in a given environment.
 
-The spec is implementation-neutral. Denyx (this repository) is a
-reference runtime that enforces it for Starlark agent scripts, but the
-file format is intended to be consumable by any agentic system —
-Claude Code, opencode, Cursor, Continue, Aider, custom CLI agents,
-CI-hosted agents, in-house IDE plugins. If your tool already has some
-notion of "tool permission" or "approval mode", this spec is an
-upgrade path: replace the model-side prompt-and-pray with a declarative
-policy file your runtime enforces.
+The format is implementation-neutral. Denyx applies it to Starlark
+scripts. Other runtimes need their own mapping from tool operations
+to policy checks. The version here describes the policy format,
+independently of the CLI version and event schema.
 
 The rest of this document covers:
 
@@ -30,43 +26,14 @@ The rest of this document covers:
 
 ## Why a portable spec
 
-Today's agentic coding tools sit in one of two modes:
+A team may want the same read rules in an IDE, a CI reviewer and a
+deployment workflow. A portable policy expresses those rules independently
+of the model. Each implementation must map its operations to capabilities
+and enforce the rules at the point of use. Verify behavior on each target.
+A shared file cannot make native hooks equivalent to a script runtime.
 
-1. **"Approve each command"** — the user confirms every shell call,
-   network request, file write. Friction-heavy, fatigue-inducing, and
-   the *runtime* (Claude Code, Cursor, opencode) decides what to
-   surface. The model can construct commands that *look* innocuous but
-   aren't, and the user clicks through anyway.
-2. **"Auto / YOLO mode"** — everything runs unprompted. No safety. This
-   is how production databases get deleted, credentials get exfiltrated,
-   and `~/.aws/credentials` ends up rewritten with attacker-controlled
-   keys.
-
-Neither is a real authorization system. Both depend on the *agent host's
-interpretation* of what the model emitted, which the model can game via
-prompt phrasing.
-
-A declarative policy file fixes this:
-
-- The user (or operator, or CI pipeline) writes a policy. The file is
-  text, version-controllable, reviewable in PRs.
-- The runtime reads the policy at startup and enforces it. Forbidden
-  operations fail at the **system layer**, not via a prompt asking the
-  model nicely.
-- The model literally cannot emit code that bypasses the policy by
-  clever phrasing — the rejection happens before the action runs (or
-  during, with audit), not in a model-readable wrapper.
-- Policies can be selected by environment (dev / staging / prod /
-  CI / sandbox) and composed (a CI policy can extend a dev policy
-  with stricter `deny_*` lists).
-- Different agents running against the same code with different
-  policies behave three different ways at the *system* level. No
-  re-prompting needed.
-
-The portability angle is what makes the spec valuable beyond any one
-runtime. A team using three different agent tools (one in the IDE, one
-in CI, one as a deploy bot) writes one policy file and gets consistent
-enforcement everywhere.
+This specification covers policy. The [operator profile](onboarding.md)
+and [event protocol](server-protocol.md) have separate responsibilities.
 
 ## Core principles
 
@@ -154,10 +121,9 @@ timeout_seconds = 30
 [environment]
 # Read named env vars only. Default-deny: a script can NOT enumerate.
 allow_vars = ["USER", "HOME", "PATH", "GITHUB_REPOSITORY"]
-# Local-only vars: the agent may read the value, but it never bubbles
-# back. See "Visibility classes" below. secure-defaults already
-# denies AWS_*, OPENAI_API_KEY, GITHUB_TOKEN, etc. via deny_vars.
-local_only_vars = ["OPENAI_API_KEY"]
+# Track the value for redaction. Avoid names denied by inherited rules.
+local_only_vars = ["REPORT_MARKER"]
+
 # Belt-and-suspenders deny that wins over allow / local-only.
 deny_vars = ["AWS_SECRET_ACCESS_KEY"]
 
@@ -172,13 +138,9 @@ allow_commands = ["git", "npm", "pytest", "ruff", "black"]
 local_only_commands = []
 # Belt-and-suspenders deny on top of the inherited preset.
 deny_commands = []
-# Opt-in OS-level isolation backend. "none" (default): subprocesses
-# run as regular processes inheriting the (filtered) parent env.
-# "bwrap": Linux-only; each call runs in a fresh namespaced
-# bind-mount jail derived from the policy. Implementations MAY
-# extend with platform-specific backends; the spec only mandates
-# that an unknown value is rejected at load.
-sandbox = "none"
+# Denyx defaults to auto. It can run unconfined without Landlock.
+# Explicit landlock or bwrap requires the corresponding Linux backend.
+sandbox = "auto"
 
 # Per-command argument denylist (basename → forbidden patterns,
 # substring-match against joined argv[1..]).
@@ -275,7 +237,7 @@ exactly one of three classes:
 | Class             | Read / use? | Value crosses runtime boundary? | Typical use                                           |
 |-------------------|-------------|----------------------------------|-------------------------------------------------------|
 | **forbidden**     | no          | (read fails)                     | secrets, prod creds, `~/.aws`, `/etc/passwd`         |
-| **local-only**    | yes         | tainted; never bubbles up        | API keys the agent needs to call a service           |
+| **local-only**    | yes         | tainted, subject to the limits below        | API keys the agent needs to call a service           |
 | **public**        | yes         | plain                            | normal source code, dev env vars                     |
 
 The class is determined by which list contains the resource:
@@ -536,12 +498,10 @@ What these gates **cannot** see:
   denies them and adds `find = ["-exec", "-execdir"]` to
   `deny_args`. Implementers SHOULD do the same.
 
-For total isolation, implementers SHOULD additionally provide an
-opt-in OS-level sandbox backend (Denyx: `[subprocess].sandbox =
-"bwrap"` on Linux). With sandboxing on, the child's filesystem
-view is exactly what the policy bind-mounts in; paths outside the
-view do not exist for the child no matter what obfuscation is
-used.
+Implementers SHOULD document which restrictions apply after a permitted
+program starts. Denyx offers Linux Landlock with seccomp and a legacy
+bubblewrap backend. Neither supplies full process isolation. See
+[child-process limits](04-security-threat-model.md).
 
 ### Approval escalation (`requires_approval`)
 
@@ -761,7 +721,7 @@ Denyx (this repository) is one runtime that implements this spec:
 - Three integration surfaces: standalone CLI (`denyx run --policy
   ... <script>`), embeddable Rust crate (`denyx-host`), and an MCP
   server (`denyx-mcp --policy ... <stdio>`). All three reuse the
-  same `host::Runner` enforcement core.
+  same host-side effect checks across native and Wasm runners.
 - The MCP server speaks newline-delimited JSON-RPC 2.0 on stdio and
   exposes nine tools: a primary `denyx_run(script)` for full
   Starlark programs, per-capability sugar (`denyx_fs_read`,
@@ -791,7 +751,7 @@ The honest picture:
 | `[environment]` allow_vars / local_only_vars / deny_vars | ✅ enforced; subprocess child env is filtered to declared vars only |
 | `[subprocess].allow_commands` / `local_only_commands` / `deny_commands` | ✅ enforced |
 | `[subprocess.deny_args]`         | ✅ enforced (substring on joined argv[1..]) |
-| `[runtime].max_seconds`          | ✅ enforced at every effecting capability call; pure CPU loops not caught (run inside a container for full isolation) |
+| `[runtime].max_seconds`          | ✅ enforced at every effecting capability call; the in-process runner cannot stop pure CPU loops at a call boundary. Wasm also uses fuel |
 | `[runtime].max_callstack_size`   | ✅ enforced via Starlark Evaluator |
 | `[filesystem].local_only_read` / `[network].local_only_hosts` | ✅ enforced; values tainted at output boundary (printed, audit, MCP result) |
 | Derived capability set            | ✅ enforced (verifier + runtime); auto-derived from populated resource sections, no `[functions]` block |

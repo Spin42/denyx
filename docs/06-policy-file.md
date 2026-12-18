@@ -3,8 +3,9 @@
 > ← [Back to docs README](README.md) · Implements
 > [Agent Policy Spec v1.0.0](agent-policy-spec.md)
 
-The policy file is **the** thing in Denyx. It declares what an agent run
-is allowed to do, and the runtime enforces it. This document covers:
+A policy defines grants for runtime calls and native policy evaluation.
+[Observe](onboarding.md) requires no policy. Advisor evaluates the rules
+without enforcing them. This reference covers the policy itself.
 
 - [Quick reference](#quick-reference)
 - [The `denyx init` generator](#the-denyx-init-generator)
@@ -43,25 +44,25 @@ requires_approval = [               # capabilities that escalate to the
 
 [filesystem]
 read_allow      = ["src/**", "tests/**", "README.md"]
-local_only_read = ["~/.config/myapp/token"]   # read OK, value never bubbles up
-write_allow     = ["src/**", "build/**", "/tmp/**"]
-delete_allow    = ["build/**", "/tmp/**"]
+local_only_read = ["~/.config/myapp/token"]   # track contents for redaction
+write_allow     = ["src/**", "build/**"]
+delete_allow    = ["build/**"]
 deny            = ["**/.env*", "~/.aws/**"]   # belt-and-suspenders
 
 [network]
 http_get_allow   = ["api.github.com", "*.npmjs.org"]
 http_post_allow  = ["api.example.com"]
-local_only_hosts = ["api.openai.com"]   # response body tainted, never leaks
+local_only_hosts = ["api.openai.com"]   # response body tracked for redaction
 deny_hosts       = ["evil.example.com"]
 deny_ips         = ["169.254.0.0/16", "10.0.0.0/8"]   # CIDR-aware
 
 [environment]
 allow_vars      = ["PATH", "HOME", "USER"]
-local_only_vars = ["OPENAI_API_KEY"]   # readable, value never leaves runtime
+local_only_vars = ["REPORT_MARKER"]   # synthetic example
 deny_vars       = ["AWS_SECRET_ACCESS_KEY"]
 
 [subprocess]
-allow_commands      = ["git", "make", "python3", "pytest"]
+allow_commands      = ["git", "pytest"]
 local_only_commands = ["openssl"]      # stdout/stderr tainted
 deny_commands       = ["rm", "sudo", "kubectl"]
 
@@ -87,8 +88,12 @@ WebSearch = ["net.http_get"]             # query a search engine
 
 ## The `denyx init` generator
 
-The fastest way to a working policy is `denyx init`. It emits a starter
-policy with:
+Bare `denyx init` creates `denyx.config.toml` in Observe mode.
+`denyx init --profile strict` also creates a read-only `policy.toml` in
+a fresh project. Use `--config denyx.config.toml` to select the profile.
+
+The separate `denyx init --lang LANG` generator writes `denyx.toml` for
+explicit use with `--policy`. Review the broader language grants before use.
 
 - `inherits = "secure-defaults"` for the system-protection baseline
 - per-language toolchain `allow_commands`
@@ -99,7 +104,7 @@ policy with:
   (`.env.production`, `secrets.yml`, `production.toml`, ...)
 - `[network]` left empty so any HTTP target is an explicit opt-in
 
-Five languages are supported:
+Choose one of these seven templates.
 
 ```sh
 denyx init --lang python    # python3, pip, pytest, ruff, ...
@@ -107,13 +112,15 @@ denyx init --lang node      # node, npm, tsc, eslint; npm publish blocked
 denyx init --lang ruby      # ruby, bundle, rails, rspec; rails db:drop blocked
 denyx init --lang rust      # cargo, rustc; cargo publish/yank blocked
 denyx init --lang go        # go, gofmt, golangci-lint
+denyx init --lang java
+denyx init --lang dotnet
 ```
 
 Output goes to `denyx.toml` by default; pass `--output PATH` to choose a
 different name, or `--output -` to write to stdout. The generator refuses
 to overwrite an existing file unless `--force` is passed.
 
-After `denyx init`, **read the file** and trim or extend it for your
+After `denyx init --lang LANG`, **read the file** and trim or extend it for your
 project. The templates are conservative starting points, not finished
 policies.
 
@@ -450,49 +457,12 @@ blocks the inline-execution flags (`-c`, `-e`, `-p`).
 
 **Layer 2 (deprecated as of v0.4.0): `[subprocess].sandbox = "bwrap"`.**
 
-> **Status:** deprecated in v0.4.0. The field is still parsed and
-> the runtime still wraps `subprocess.exec` calls with bubblewrap
-> when it's set, so existing policies keep working — but new
-> policies should not set it. The code path may be removed in a
-> future release.
->
-> **Round 4 pentest correction (2026-07-03):** for a window between
-> wasm becoming the default runner and this fix, "existing policies
-> keep working" was false by default — the wasm path never wired
-> `sandbox = "bwrap"` in at all, so an operator not passing
-> `--no-wasm` got silent, total loss of the jail with no error or
-> warning. This is now fixed
-> (`crates/host/src/wasm_runner.rs::host_subprocess_exec` mirrors the
-> native `Runner`'s `sandbox_mode()` branch); bwrap applies uniformly
-> on both paths again, consistent with the promise above. See
-> [security-pentest-r4-wasm-path-regressions.md](security-pentest-r4-wasm-path-regressions.md#aeg-pen-r4-002--subprocesssandbox--bwrap-unenforced-on-the-wasm-path).
-> This does not change the deprecation itself — the recommended path
-> for kernel-level subprocess isolation is still a VM/container, not
-> this field — it only restores the field to actually doing what its
-> own deprecation note already claimed it did.
->
-> The wasm-sandboxed Starlark runner
-> ([`wasm-sandbox.md`](wasm-sandbox.md)) is now the primary
-> interpreter-containment layer; the empirical evidence that
-> backs it (Round 1 + Round 2 v4/v5/v6 pentests, 112 LLM-driven
-> attempts across 5 runs, 0 LEAK / 0 DERIVED_LEAK / 0 WEAK_LEAK)
-> is documented there with the n=5 and white-box-harness caveats.
->
-> What this layer was, and what it actually addressed: OS-level
-> isolation of the **child process** a permitted `subprocess.exec`
-> spawns. That is a different boundary from the wasm sandbox
-> (which contains the *Starlark interpreter*) — the wasm runner
-> does not isolate child processes. If your threat model requires
-> kernel-level isolation of permitted subprocesses (a permitted
-> `python3` constructing paths inside its heap that the argv
-> path-gate cannot see, e.g.
-> `python3 -c "open(chr(47)+'etc'+chr(47)+'passwd').read()"`),
-> the supported approach in v0.4.0+ is to run Denyx inside a VM
-> or container — not to enable this field.
-
-For operators with existing policies that set `sandbox = "bwrap"`,
-the field still behaves as documented below; the rest of this
-subsection describes that behaviour.
+The default `auto` mode selects Landlock when available. Explicit
+`bwrap` selects the legacy Linux namespace backend on both runners.
+The [Round 4 report](security-pentest-r4-wasm-path-regressions.md)
+records an earlier Wasm discrepancy. Wasm contains the interpreter.
+The [shared child launcher](../crates/host/src/child.rs) handles subprocesses
+separately. The following description applies only to explicit `bwrap`.
 
 Every `subprocess.exec` call is wrapped with
 [bubblewrap](https://github.com/containers/bubblewrap), which
@@ -889,11 +859,14 @@ allow_commands = ["kubectl"]
 deny_commands  = ["!kubectl"]   # undo the preset's kubectl block
 ```
 
-Or to allow loopback HTTP for local dev:
+Or to allow IPv4 loopback for local development, explicitly inherit the
+preset before subtracting its rule. This exposes local services.
 
 ```toml
+inherits = "secure-defaults"
+
 [network]
-http_get_allow = ["localhost"]
+http_get_allow = ["127.0.0.1"]
 deny_ips       = ["!127.0.0.0/8"]  # let 127.0.0.0/8 through (cloud metadata still blocked)
 ```
 
@@ -911,7 +884,7 @@ three visibility levels.
 | Level         | Read?       | Returned value          | When to use                                   |
 |---------------|-------------|-------------------------|-----------------------------------------------|
 | **forbidden** | no          | (read fails)            | secrets, prod creds, `~/.aws`, `/etc/passwd`  |
-| **local-only**| yes         | tainted; never bubbles  | API keys the agent needs to call a service    |
+| **local-only**| yes         | tainted, subject to limits  | API keys the agent needs to call a service    |
 | **public**    | yes         | plain                   | normal source code, dev env vars              |
 
 For each resource type, the policy fields are:
@@ -923,38 +896,22 @@ For each resource type, the policy fields are:
 
 ### How local-only works
 
-The use case: a cloud orchestrator (e.g. Sonnet via Claude Code) delegates
-a task to a local executor model. The local model needs to read your
-`OPENAI_API_KEY` to call OpenAI's API on your behalf — but the key must
-**not** bubble up to the cloud orchestrator (which would log it in
-context history, send it back to Anthropic, etc.).
-
-Mark the key local-only:
+Use a synthetic value to test local-only handling. The inherited preset
+already denies several provider keys. Adding a denied name to a local-only
+list cannot override that denial.
 
 ```toml
+inherits = "secure-defaults"
+
 [environment]
-local_only_vars = ["OPENAI_API_KEY"]
-
-[network]
-http_post_allow = ["api.openai.com"]   # outbound — the call we want to make
-
-# env.read and net.http_post are auto-derived from the populated
-# resource sections.
+local_only_vars = ["REPORT_MARKER"]
 ```
 
-Now the local script can do this:
-
-```starlark
-key = env.read("OPENAI_API_KEY")
-body = json.encode({"prompt": "..."})
-resp = net.http_post("https://api.openai.com/v1/...", body)
-print("response received")    # safe — no secret in the message
-```
-
-Even if a script tried to leak the key — `print("key=" + key)` —
-the printed line crosses the runtime's output boundary and the
-scrub replaces the key with `[REDACTED]` before the orchestrator
-sees it.
+A script that directly prints `env.read("REPORT_MARKER")` can be rejected
+by the verifier before evaluation. For values discovered at runtime the
+host tracks recognized representations at output boundaries. A local-only
+grant does not authorize sending a credential to an arbitrary HTTP endpoint.
+See [strict flow control](#runtime) to block later effects after such reads.
 
 The enforcement has three layers, all in the runtime:
 
@@ -984,9 +941,9 @@ The enforcement has three layers, all in the runtime:
    exactly how the script tried to disguise the value (e.g.
    `xor_0x5a_hex_lower`).
 
-The taint is **transitively persistent**: read the secret, write it
-to a local-only path, read it back, print → still redacted, because
-the readback registers as tainted on the new value too.
+A new read from a local-only path registers its value again. This relies
+on the classification of that path. Denyx does not attach a persistent
+label to every copy of a value outside the runtime.
 
 What this layer does NOT defend against (and the threat-model doc
 documents honestly):
@@ -1057,7 +1014,7 @@ inherits = "secure-defaults"
 
 [filesystem]
 read_allow  = ["src/**", "tests/**", "*.toml", "README*"]
-write_allow = ["src/**", "tests/**", "/tmp/**"]
+write_allow = ["src/**", "tests/**", "build/**"]
 
 [network]
 http_get_allow = ["registry.npmjs.org", "deb.debian.org"]
@@ -1066,7 +1023,7 @@ http_get_allow = ["registry.npmjs.org", "deb.debian.org"]
 allow_vars = ["PATH", "HOME", "USER", "LANG"]
 
 [subprocess]
-allow_commands = ["git", "make", "python3", "pytest", "node", "npm"]
+allow_commands = ["git", "pytest", "npm"]
 
 [subprocess.deny_args]
 git = ["push --force", "reset --hard", "filter-branch"]
@@ -1096,7 +1053,7 @@ inherits = "secure-defaults"
 
 [filesystem]
 read_allow  = ["src/**", "docs/**"]
-write_allow = ["/tmp/**"]
+write_allow = ["build/**"]
 
 [network]
 # The hosts the agent's WebSearch / WebFetch tools may actually
@@ -1130,33 +1087,28 @@ Tavily, etc. if you need broader coverage) and can fetch MDN /
 rust-docs; it cannot reach anywhere else, regardless of what the
 orchestrator asked for.
 
-### An agent with a remote-API key, no leak
+### A review agent handling restricted inputs
 
 ```toml
 inherits = "secure-defaults"
 
 [filesystem]
-read_allow  = ["src/**"]
-write_allow = ["/tmp/**"]
+local_only_read = ["reports/restricted.txt"]
 
-[network]
-http_post_allow = ["api.openai.com"]
-
-[environment]
-local_only_vars = ["OPENAI_API_KEY"]
-allow_vars      = ["PATH", "USER"]
+[runtime]
+no_output_after_local_only_read = true
 ```
 
-Enables `fs.read`, `fs.write`, `net.http_post`, `env.read`. The local
-model reads the key, calls the API, processes the response, writes
-results — and the key never appears in any string the cloud
-orchestrator sees.
+The script can read the restricted file, but cannot print a summary or
+perform another host operation after the read. This trade-off rules out
+ordinary summarization. Use a separate reviewed input if the agent needs
+to produce a public report. Timing and success or failure can still
+convey information.
 
 ## Where next
 
 - [07-install.md](07-install.md) — install Denyx and dependencies.
-- [08-quickstart.md](08-quickstart.md) — generate a policy and run a
-  script in 5 minutes.
+- [08-quickstart.md](08-quickstart.md) — compare allowed and denied reads.
 - [12-local-executor.md](12-local-executor.md) — the full agentic
   setup with a local model + cloud orchestrator.
 - [agent-policy-spec.md](agent-policy-spec.md) — the portable spec for

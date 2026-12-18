@@ -94,6 +94,8 @@ Build the workspace once. Because the harnesses live in
 so the natural move is:
 
 ```sh
+rustup target add wasm32-wasip1
+bash scripts/build-runtime-starlark.sh
 cargo build --release
 ```
 

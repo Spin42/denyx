@@ -2,32 +2,27 @@
 
 > ← [Back to docs README](README.md)
 
-Denyx is a Rust workspace with four crates and three deliverables. The
-implementation strategy is the same idea the README opens with — a
-**safe-by-design local tooling layer for agentic AI**. Concretely
-that's three independent runtime gates plus an output-boundary scrub,
-all in Rust, none of them depending on prompting. The policy file is
-the single source of truth, and the policy file itself is protected
-against agent-mediated modification.
+## Where requests enter
 
-The deliverables are:
+The CLI and MCP server share policy and audit code. Native hooks and
+runtime calls have different evidence and enforcement paths.
 
-- **`denyx`** — a CLI binary. `denyx run --policy <toml> <script.star>`
-  evaluates a Starlark script under policy enforcement.
-  `denyx init --lang <python|node|ruby|rust|go>` generates a starter
-  policy.
-- **`denyx-host`** — an embeddable Rust crate. Anything that wants
-  policy-gated Starlark evaluation in-process pulls this in and calls
-  `Runner::new(policy).run(...)`.
-- **`denyx-mcp`** — an MCP server. Speaks newline-delimited JSON-RPC 2.0
-  on stdio. Exposes the host runtime as a tool surface that Claude Code,
-  opencode, or any MCP-aware orchestrator can wire in.
+| Entry point | Decision | Evidence |
+|---|---|---|
+| `denyx hook --config` | Observe skips policy, Advisor evaluates it and Protect can ask or veto. | A submitted attempt with unknown host outcome. |
+| `denyx run --config` | Protect or Strict runs the script under policy. | Recorded runtime effects. |
+| `denyx-mcp --config` | The runtime checks Denyx tools on behalf of an MCP client. | A decoded call can produce a request, multiple effects and a result. |
+| `denyx-mcp --managed` | The worker requires an online signed assignment and local queue admission. | Worker events and receipts, subject to delivery gaps. |
 
-## The three lines of defense
+The [team guide](11-denyx-for-teams.md) describes independent policy
+and audit destinations. The [producer protocol](server-protocol.md)
+defines identifiers and coverage. A client connecting to other tools
+can act outside these paths.
 
-Every effecting capability — `fs.read`, `fs.write`, `fs.delete`,
-`net.http_get/post/put/patch/delete`, `subprocess.exec`, `env.read` — has
-to clear three independent gates before it runs:
+## Script execution
+
+The diagram follows a script through the verifier and runtime.
+The native hook does not evaluate Starlark.
 
 ```
        Starlark source
@@ -56,12 +51,9 @@ to clear three independent gates before it runs:
                                   non-zero exit code.
 ```
 
-The verifier and the runtime gate must **both** agree before any effect
-fires. A script that obfuscates the capability name (e.g. by aliasing
-`r = fs.read` and calling `r(...)`) trips the runtime check; a script
-that emits a literal capability name in dead code trips the verifier.
-Together, they make it hard to construct an "almost-allowed" agent
-script.
+The verifier can reject a script before its first read. A computed path
+may become known only at runtime. The host checks it when the script
+calls the builtin. See the [two-read example](08-quickstart.md).
 
 ## Capabilities
 
@@ -75,6 +67,7 @@ dotted form onto the underscored builtins via `struct(...)` values:
 # Denyx prelude (auto-injected, not part of user code)
 fs = struct(
     read = _denyx_fs_read,
+    read_range = _denyx_fs_read_range,
     write = _denyx_fs_write,
     delete = _denyx_fs_delete,
 )
@@ -89,7 +82,7 @@ subprocess = struct(exec = _denyx_subprocess_exec)
 env = struct(read = _denyx_env_read)
 ```
 
-The full capability list, in `crates/host/src/lib.rs`:
+The [runtime](../crates/host/src/runtime.rs) maps `fs.read_range` to the same read capability. The primary operations are listed below.
 
 | Dotted name        | Effect                               |
 |--------------------|--------------------------------------|
@@ -142,31 +135,19 @@ a hostname resolves to an internal IP).
 
 ## The host crate
 
-`crates/host/src/lib.rs` is the Starlark embedding. Three things to know:
-
-1. **`HostCtx`** — per-evaluation state. Holds the policy, audit sink,
-   confirm hook, captured-error stash, the printed-line buffer, and the
-   taint registry.
-2. **`Runner`** — top-level entry. `Runner::new(policy).with_audit(sink)
-   .with_confirm_hook(hook).run(task_id, source, script_name)` does the
-   full verifier → eval → outcome dance. Returns a `RunOutcome` whose
-   `printed` lines have already been scrubbed through the taint registry.
-3. **`verifier`** — pre-execution scanner. Strips comments and string
-   literals (so `# fs.read` in a comment doesn't false-positive), then
-   word-boundary scans for any registered capability name. Rejects the
-   whole run before evaluation starts if the script references a
-   capability not derived from a populated resource section (see
-   [06-policy-file.md](06-policy-file.md#capabilities-are-derived-not-declared)).
+The default [Wasm runner](../crates/host/src/wasm_runner.rs) and the
+[in-process runner](../crates/host/src/runtime.rs) share the
+[verifier](../crates/host/src/verifier.rs) and [effect implementation](../crates/host/src/effects.rs).
+They differ in interpreter isolation, memory handling and error paths.
+See the [parity tests and limits](hardening-review.md).
 
 ### Audit log
 
-Every effecting builtin emits exactly one `AuditEvent` per call —
-`Allowed` on success, `Errored` on a runtime failure, `Denied` on a
-policy rejection. The default sink is `JsonlAuditSink::stderr()`; the CLI
-can be pointed at a file via `--audit-log path.jsonl`. Audit-event
-payloads (path, url, argv, env-var name, error message, denial reason)
-go through the same taint redaction as `printed` lines before reaching
-the sink. **The audit log will never contain a tainted value.**
+Profile events go to `.denyx/events.jsonl` when local auditing is enabled.
+Standalone `denyx run --policy` defaults to stderr unless given
+`--audit-log`. Embedders should attach an explicit sink. A verifier refusal
+can precede all effects. A sink failure after an effect cannot undo it.
+Protect the log and queue because legacy records may contain sensitive details.
 
 **Tamper-evidence.** Every line written to the file sink is
 SHA-256-chained. Each entry carries `denyx_seq` (monotonic from 1)
@@ -187,13 +168,10 @@ compute valid `denyx_prev_hash` values for forged appends. Same
 shape as the policy file's self-writable guard, applied to the
 log.
 
-**What the chain does NOT catch.** Wholesale replacement with a
-fresh, internally-consistent chain (the attacker writes a brand-
-new log starting from seq=1, then replaces the file) is not
-detectable from the chain alone. Defense: forward the log to
-syslog or an immutable sink, OR keep an external reference for
-the expected last seq. Both are operator-side mitigations
-documented in `docs/security-audit.md`.
+**Limits.** A shorter chain can still verify. An independent sequence
+count detects a shorter log but cannot distinguish a forged replacement
+of equal length. Keep [checkpoints](11-denyx-for-teams.md#independent-audit-checkpoints)
+under separate control to verify a previously observed prefix.
 
 ### Confirm hook
 
@@ -222,7 +200,7 @@ mid-2026 most MCP clients (including Claude Code in `-p` mode) do
 not advertise elicitation, so `auto` degrades to `DenyAllConfirm`
 in those configurations — the structured `confirm_denied` tag is
 what the orchestrator branches on. See
-[06-policy-file.md](06-policy-file.md#approval-flow-under-mcp---what-actually-happens-with-each-client)
+[06-policy-file.md](06-policy-file.md#approval-flow-under-mcp--what-actually-happens-with-each-client)
 for the empirical findings.
 
 In-process embedders that want a different prompt UX (a desktop
@@ -253,12 +231,9 @@ The boundary points where redaction fires:
 - `denyx-mcp` tool results — already protected because they consist of
   the `outcome.printed` lines.
 
-The redaction is substring-based and conservative: it catches the common
-accidental and naive-extraction leaks. It does *not* defend against a
-deliberately adversarial script that XORs the secret or chunks it across
-multiple outputs — that requires real information-flow tracking, beyond
-the MVP's scope. The threat model is *prompt engineering can't bypass it*
-— a malicious prompt cannot, because the rule is enforced in Rust.
+The runtime checks known transformations and some split outputs. Custom
+encodings and side channels remain possible. Strict flow settings impose
+additional limits after local-only reads. See [the threat model](04-security-threat-model.md).
 
 ## The CLI crate
 
@@ -271,9 +246,10 @@ the MVP's scope. The threat model is *prompt engineering can't bypass it*
   - `2` policy violation at runtime
   - `3` pre-execution verifier rejection
   - `4` confirm hook denied
-  - `5` i/o or configuration error
+  - `5` I/O or configuration error
+  - `6` runtime limit
 - `denyx init --lang <LANG> [--output PATH] [--force]` — emit a starter
-  policy. See [06-policy-file.md](06-policy-file.md#the-init-generator).
+  policy. See [06-policy-file.md](06-policy-file.md#the-denyx-init-generator).
 - `denyx policy validate <PATH>` — parse + resolve inheritance + run
   the load-time guards (including the self-writable check) without
   running any script. Exits 0 on OK; non-zero with a clear error
@@ -284,57 +260,19 @@ the MVP's scope. The threat model is *prompt engineering can't bypass it*
   confirm-gated capabilities. Useful for "what is my agent
   actually allowed to do?".
 
-If `--policy` is omitted on `denyx run`, the runtime falls back to the
-built-in `secure-defaults` baseline and prints a loud-and-safe banner on
-stderr: every effecting capability is denied; pure computation works.
+Without `--config` or `--policy`, standalone `denyx run` falls back to
+`secure-defaults`. For profiles, start with [onboarding](onboarding.md).
 
 ## The MCP crate
 
-`crates/mcp/src/main.rs` is a stdio JSON-RPC 2.0 server speaking the MCP
-protocol. It exposes eight tools that all funnel through the host
-runtime:
-
-- `denyx_run(script, task_id?)` — primary surface. Caller hands over a
-  Starlark program; server runs it under the configured policy. Returns
-  the printed lines (already taint-scrubbed).
-- `denyx_fs_read`, `denyx_fs_write`, `denyx_fs_delete` — sugar over
-  `denyx_run`. Each synthesizes a one-line Starlark program for the
-  action. Useful for hosts that prefer one MCP call per action.
-- `denyx_subprocess_exec(argv)` — same.
-- `denyx_net_http_get(url)`, `denyx_net_http_post(url, body)` — same.
-- `denyx_env_read(name)` — same.
-
-Like the CLI, `denyx-mcp` accepts `--policy <toml>` and falls back to
-`secure-defaults` (with a stderr banner) if absent. Audit events stream
-to stderr by default or to a file via `--audit-log`.
-
-See [09-claude-code.md](09-claude-code.md) and [10-opencode.md](10-opencode.md)
-for the host-side wiring.
+The [stdio server](../crates/mcp/src/main.rs) provides `denyx_run` and
+individual tool wrappers. Query `tools/list` for the running configuration.
+An explicit legacy `--policy` takes precedence over `DENYX_POLICY_URL`.
+Profile and managed launches have [different source rules](11-denyx-for-teams.md#select-a-policy-source).
 
 ## Layout
 
-```
-crates/
-  policy/    — types, matchers, presets, inheritance, ~500 lines
-    src/lib.rs        public API
-    src/presets.rs    secure-defaults baseline (TOML const)
-    tests/policy.rs   34 integration tests
-  host/      — Starlark embedding, builtins, audit, verifier, taint
-    src/lib.rs        Runner, HostCtx, capability builtins
-    src/audit.rs      AuditEvent, JsonlAuditSink
-    src/confirm.rs    ConfirmHook + DenyAll/AllowAll
-    src/verifier.rs   pre-execution scanner
-    src/taint.rs      TaintRegistry + redact / redact_json
-    tests/host.rs       7 integration tests
-    tests/verifier.rs   8 integration tests
-    tests/taint.rs      7 integration tests
-  cli/       — `denyx` binary
-    src/main.rs       run + init subcommands
-    src/init.rs       per-language policy templates
-    tests/init.rs     10 integration tests
-  mcp/       — `denyx-mcp` MCP server
-    src/main.rs       JSON-RPC dispatch + 8 tools
-```
-
-Tests are all in `tests/` directories — Cargo integration tests against
-the public API only.
+The workspace also includes the [local executor](../crates/local-mcp/),
+[WASI interpreter](../crates/interpreter/) and [embedded runtime](../crates/runtime-starlark/).
+Unit tests live alongside Rust code. Integration tests live in crate
+`tests/` directories and [scripts](../scripts/).

@@ -40,7 +40,7 @@ for on-demand runs. Each target gets a bounded time budget
 (`-max_total_time`, currently 600s) rather than running to
 exhaustion — this is a periodic audit signal, not a merge gate, same
 reasoning as the mutation-testing schedule (see
-[mutation-testing.md](../docs/mutation-testing.md#schedule-not-gate)).
+[mutation-testing.md](../docs/mutation-testing.md#run-locally-not-in-ci)).
 The corpus is cached across runs so coverage accumulates week over
 week instead of restarting cold. Unlike the mutation-testing
 workflow, a fuzz crash is a real, reproducible bug — the job fails

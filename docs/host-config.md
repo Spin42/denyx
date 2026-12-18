@@ -3,7 +3,9 @@
 > ← [Back to docs README](README.md)
 
 For administrator-controlled headless runs, use the [managed launcher](managed-clients.md).
-Project files are editable by the user.
+Project files are editable by the user. For native observation without
+changing tool permissions, use [the hook](onboarding.md) instead of
+generating MCP settings.
 
 `denyx host-config` translates a single `denyx.toml` into the right
 config files for every supported coding-agent host: MCP server entry,

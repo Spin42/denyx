@@ -8,11 +8,9 @@ delegates atomic steps to a **local executor model** (a 7B running on
 the user's machine via Ollama), which emits Starlark programs that
 **Denyx** enforces against a project policy.
 
-It's the architecture the project's evaluation harness measures, and
-the one that makes the local-only-secrets feature
-([06-policy-file.md](06-policy-file.md#how-local-only-works)) actually
-useful — secrets stay on the local side, the cloud side never sees
-them.
+The local executor returns results and diagnostics to the orchestrator.
+Review those outputs and the [limits of local-only handling](04-security-threat-model.md).
+The bridge is a separate component from the [team reporting path](11-denyx-for-teams.md).
 
 ## The shape
 
@@ -27,7 +25,7 @@ them.
    ┌──────────────────────────────────┐
    │   denyx-local-mcp                │   MCP server you launch (Rust).
    │   (production: cargo install)    │   bridges orchestrator ↔ local model.
-   │   or examples/local_mcp.py       │   (Python reference also available.)
+   │   or Python reference           │   (Python reference also available.)
    └──────────────────────────────────┘
                   │
                   │  prompts the local model with system_prompt + step + RAG examples
@@ -203,17 +201,14 @@ be the layer that says no.
 
 ## Using it in your own project
 
-The local-executor stack is not a single binary — `local_mcp.py` is a
-Python bridge that lives in `examples/local_executor/`. Wiring it
-into Claude Code or opencode for **your own work** (not just for
-reproducing the eval) means pointing the host at that script in a
-Denyx checkout and disabling the host's own built-in tools so the
-model has no path to side effects except through the bridge.
+Use the Rust `denyx-local-mcp` binary for the following integration.
+The Python bridge in `examples/local_executor/` is a separate reference
+implementation used by evaluation examples. Keep other host tools out
+of sessions that require exclusive routing.
 
 ### What changes vs. the standard Denyx wiring
 
-If you've already wired `denyx-mcp` directly per
-[08-quickstart.md](08-quickstart.md), here's the diff:
+Compare [direct MCP configuration](host-config.md) with local delegation.
 
 |                       | Direct (`denyx-mcp`)                  | Local-executor (`denyx-local-mcp`)              |
 |-----------------------|---------------------------------------|-------------------------------------------------|
@@ -221,9 +216,9 @@ If you've already wired `denyx-mcp` directly per
 | MCP `args`            | `--policy ./denyx.toml ...`           | `--policy ./denyx.toml --mcp-bin <denyx-mcp>`   |
 | Tools the model sees  | Full `denyx_*` family                 | `delegate_to_local` only                        |
 | Who writes Starlark   | The cloud model                       | The local 7B (qwen2.5-coder:7b by default)      |
-| Cloud-side context    | Every `fs.read` body, HTTP response, env value | Only the bridge's per-step result string |
+| Cloud-side context    | Returned tool output | Only the bridge's per-step result string |
 | Per-call latency      | Pipe round-trip (~ms)                 | + local inference (1–4 s typical)               |
-| Cost shape            | Cloud API tokens for every effect     | Cloud API for delegation only; local inference is free |
+| Cost shape            | Cloud API tokens for every effect     | Delegation plus local compute |
 
 Step 1 (policy) and Step 4 (built-in lockdown) are identical to the
 standard flow. Step 2 (MCP config) and Step 3 (local model) are what
@@ -302,9 +297,9 @@ denyx init --lang python --output denyx.toml
 Two policy entries earn their keep specifically in the local-executor
 flow:
 
-- `[environment].local_only_vars = ["OPENAI_API_KEY"]` — the local 7B
-  can read the value; the cloud orchestrator never sees it. The
-  bridge redacts at the boundary.
+- `[environment].local_only_vars = ["REPORT_MARKER"]` — the runtime
+  tracks the returned value and restricts recognized output forms.
+  Derived information may still escape.
 - A `[tools.WebSearch]` long-form entry with `backend_url`.
   `local_mcp.py` reads the routing hint and injects "for WebSearch,
   GET this URL" into the local model's prompt — see

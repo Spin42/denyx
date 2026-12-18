@@ -2,17 +2,13 @@
 
 > ← [Back to docs README](README.md)
 
-[Claude Code](https://claude.com/claude-code) is Anthropic's official CLI
-for Claude. It supports MCP — the [Model Context Protocol](https://modelcontextprotocol.io)
-— which is exactly the integration shape Denyx is designed for. This
-guide covers the two ways to wire Denyx in:
+To audit native requests without changing permissions, use the
+[Observe hook](onboarding.md). For an administrator-controlled machine,
+see [managed Claude Code](managed-claude.md).
 
-1. **As a policy-gated tool surface** — Claude Code calls Denyx tools
-   through an MCP server, and only Denyx-permitted operations succeed.
-2. **As a remote-orchestrator → local-executor relay** — Sonnet/Opus in
-   Claude Code delegates tasks to a local 7B model that runs the actual
-   code through Denyx. This is the architecture the project's evaluation
-   harness measures (see [12-local-executor.md](12-local-executor.md)).
+This page covers two MCP setups. Claude Code can call Denyx directly
+or delegate to a local model. Both record only the work routed through
+their configured tools. The prerequisites below apply to MCP.
 
 ## Prerequisites
 
@@ -96,7 +92,7 @@ pass `--dry-run`.
 
 ### Available tools
 
-Once configured, Claude Code sees these tools (all prefixed
+Examples of tools reported by the server (all prefixed
 `mcp__denyx__` by Claude Code's MCP namespacing):
 
 - `mcp__denyx__denyx_run` — primary surface. Pass a Starlark program;
@@ -267,9 +263,9 @@ supports the whitelist semantics Claude Code currently doesn't.
 
 ### Audit log
 
-`--audit-log` is already in the recommended config above. Each
-tool call produces one JSON Lines record per effecting action,
-written to the path you specified. Useful queries:
+`--audit-log` is already in the recommended config above. A decoded tool call can produce a
+request, several effects and a result. Group by producer and `request_id`.
+A hook-only deployment uses [different records](agent-workflows.md#reading-a-combined-trail).
 
 ```sh
 # Tail the audit live as the agent works:
@@ -278,8 +274,7 @@ tail -f /absolute/path/to/your/project/.denyx/audit.jsonl
 # Extract every denied operation:
 jq -c 'select(.status == "denied")' .denyx/audit.jsonl
 
-# Hash-chain integrity check (catches in-place modification,
-# insertion, or deletion of any line):
+# Check chain continuity. Tail removal requires an independent checkpoint.
 denyx audit verify .denyx/audit.jsonl
 ```
 
@@ -373,17 +368,10 @@ calls the user never approved.
 
 ### What "policy-gated" actually buys you
 
-A few examples of what Claude Code can no longer do, when wired this
-way, regardless of how the model is prompted:
-
-- Read `~/.aws/credentials` — `secure-defaults` blocks the path.
-- Run `git push --force` — generated policies put it in
-  `[subprocess.deny_args].git`.
-- Curl an internal IP — `[network].deny_ips` includes RFC1918 + cloud
-  metadata, applied after DNS resolution.
-- Read `OPENAI_API_KEY` and ship it back in chat — if marked
-  `local_only_vars`, the key bytes are scrubbed before crossing the MCP
-  boundary.
+Test a harmless allowed read and a denied read through the Denyx tools,
+then check whether another available tool can reach the same file.
+A policy denial establishes the outcome of that request only. Treat
+local-only redaction as a mitigation with [known limits](04-security-threat-model.md).
 
 ## Approach 2: Sonnet → local-executor → Denyx
 

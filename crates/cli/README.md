@@ -1,49 +1,41 @@
 # denyx-cli
 
-Command-line interface for [Denyx](https://github.com/Spin42/denyx),
-a default-deny capability layer for AI-agent runtimes.
+The [Denyx](https://github.com/Spin42/denyx) CLI supports recording agent requests, evaluating policies and running Starlark.
 
-Installs a `denyx` binary that runs a Starlark script under a
-TOML-declared policy. Forbidden filesystem reads, network calls,
-subprocess spawns, and environment-variable accesses fail at the
-runtime — there is no soft-warn or fallback path.
+## Audit without enforcement
 
-For native hook monitoring, build with `--no-default-features`.
-Use `denyx init` and `denyx connect claude` in a trusted project on a POSIX host.
-Observe records submitted attempts locally. See the
-[profile guide](https://github.com/Spin42/denyx/blob/main/docs/onboarding.md).
-
-## Install
+From the repository root, install the checkout CLI. In a trusted POSIX
+project, connect the Claude Code hook and restart the host.
 
 ```sh
-cargo install denyx-cli
+cargo install --locked --path crates/cli --no-default-features
+# Change to the project you want to observe.
+denyx init
+denyx connect claude
+denyx status
+# After restarting the host and submitting a request
+denyx history
 ```
 
-This installs the `denyx` binary into `~/.cargo/bin/`.
+Observe leaves the host decision intact. The record describes an attempt
+with an unknown outcome. See [profiles](https://github.com/Spin42/denyx/blob/main/docs/onboarding.md)
+and [central reporting](https://github.com/Spin42/denyx/blob/main/docs/11-denyx-for-teams.md).
 
-> **Heads-up**: there's an unrelated `aegis-cli` crate on crates.io
-> (a 2FA TOTP tool) that also installs a binary called `aegis`.
-> Denyx installs `denyx`, so they don't collide directly, but the
-> name is close enough to mention.
+## Run a script
 
-## Usage
+Install the [full runtime](https://github.com/Spin42/denyx/blob/main/docs/07-install.md)
+first. From a fresh directory, run the following.
 
 ```sh
-# Generate a starter policy for the current project
-denyx init --lang python --output denyx.toml
-
-# Run a script under the policy
-denyx run --policy denyx.toml --script my_agent.star
-
-# Inspect what the policy actually allows
-denyx policy explain --policy denyx.toml --capability fs.read --path src/main.rs
-
-# Tail the audit log
-denyx audit tail --since 1h
+denyx init --profile strict
+denyx policy validate policy.toml
+denyx policy show policy.toml
+printf 'print("ready")\n' > check.star
+denyx run --config denyx.config.toml check.star
 ```
 
-Full subcommand reference: `denyx --help` or the [main
-README](https://github.com/Spin42/denyx).
+The runtime checks operations made by the script. It does not intercept
+the surrounding shell. See `denyx --help` for available commands.
 
 ## Status
 

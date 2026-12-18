@@ -8,18 +8,13 @@
 > (no-WSL) Windows builds also compile but are similarly untested.
 > If something doesn't work, please
 > [open an issue](https://github.com/Spin42/denyx/issues) or send a
-> PR. See the [README's Prerequisites table](../README.md#prerequisites)
-> for the native-vs-WSL trade-off.
+> PR. See [installation options](07-install.md).
 >
-> **As of v0.4.0, the native install is the recommended path on
-> Windows** — the wasm-sandboxed Starlark runner ships in the host
-> binary and runs natively. The WSL2 shape below is still useful if
-> you want Claude Code v2's OS sandbox stanza exercised against a
-> real Linux kernel (its `bwrap` backend is Linux-only), or
-> VM-level isolation around the host process. The legacy
-> `[subprocess].sandbox = "bwrap"` field is deprecated in v0.4.0;
-> Denyx does not isolate child processes the script spawns
-> regardless of whether the host is in WSL.
+> Native Wasm contains the Starlark interpreter. A native child on this
+> platform runs unconfined under the default `auto` setting. Inside Linux,
+> child confinement depends on the guest kernel and selected backend.
+> Review [the subprocess policy](06-policy-file.md#subprocess-is-a-privilege-boundary)
+> and test it inside the guest.
 
 This is the **WSL2-hosted** Windows deployment shape: **run
 `denyx-mcp` inside WSL2 (Windows Subsystem for Linux) and let your
@@ -189,7 +184,7 @@ typically address it via `wsl.exe -e` rather than that UNC path.
 > sudo apt-get install -y git
 > git clone https://github.com/Spin42/denyx
 > cd denyx
-> cargo build --release
+> rustup target add wasm32-wasip1 && bash scripts/build-runtime-starlark.sh && cargo build --release
 > ```
 >
 > The MCP-config path then becomes `/home/YOU/denyx/target/release/denyx-mcp`.
@@ -300,7 +295,7 @@ cargo install denyx-cli denyx-mcp --force
 ```
 
 (Or, if you're on the build-from-source path:
-`cd ~/denyx && git pull && cargo build --release`.)
+`cd ~/denyx && git pull && rustup target add wasm32-wasip1 && bash scripts/build-runtime-starlark.sh && cargo build --release`.)
 
 Or update the WSL distro itself:
 

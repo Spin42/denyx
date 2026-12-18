@@ -1,5 +1,9 @@
 # Managed execution on Linux
 
+For a standalone example with two policies, [try both roles locally](agent-workflows.md#try-both-roles-locally).
+The managed path below requires a compatible service. The reference
+management API and dashboard are private.
+
 This optional deployment is for an administrator-controlled workstation.
 The operator owns the worker, enrollment, signing pin, queue and workspace.
 A member of the local socket group can submit MCP calls. Treat every member
@@ -191,7 +195,7 @@ denyx team start-session "$MANAGEMENT" "$PRODUCER" --ca "$CA" \
 denyx team wait-approval --timeout 300
 ```
 
-The first invocation announces code-review under build-pool. In Agents
+The first invocation announces `code-review` under the provisioned runner. In Agents
 an administrator reviews the runner, project, harness and release, then
 approves that pair. Waiting sessions on that pair and future invocations
 can use the pinned version until expiry, reassignment or revocation.

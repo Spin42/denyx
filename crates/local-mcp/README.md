@@ -18,11 +18,10 @@ step description, this server:
 5. returns the Denyx output (or full diagnostic on failure) to the
    orchestrator as a tool-call result.
 
-Why this shape: the orchestrator never sees raw `fs.read` content,
-HTTP responses, or env-var values — only the per-step result string
-the bridge surfaces. Cloud-API token spend drops to "decomposition
-+ delegation" instead of "every effect"; secrets stay on the local
-machine.
+The bridge returns a result or diagnostic to the orchestrator. Public
+data may appear in that text. Local-only redaction covers specific
+transforms and can miss derived values. Protect the model endpoints and
+review what the policy permits before using sensitive data.
 
 ## Install
 
@@ -35,6 +34,8 @@ Or build from source:
 ```sh
 git clone https://github.com/Spin42/denyx
 cd denyx
+rustup target add wasm32-wasip1
+bash scripts/build-runtime-starlark.sh
 cargo build --release -p denyx-local-mcp -p denyx-mcp
 ```
 

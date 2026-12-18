@@ -1,5 +1,9 @@
 # Denyx for teams
 
+For [central audit without policy enforcement](agent-workflows.md#audit-only),
+configure reporting alone. Enrollment below is an alternative for clients
+using a compatible identity service.
+
 This guide assumes access to a service implementing the [producer protocol](server-protocol.md). The reference server and dashboard are private. Standalone use requires neither service.
 
 Publish a reviewed policy before loading it on a client. Use the same
@@ -47,8 +51,9 @@ Obtain the 32-byte Ed25519 public key independently from the administrator. Set 
 Unpinned clients rely on TLS. Monitoring must allow
 time for renewal. An enrolled online client reports its accepted version
 and digest when loading for a hook, script or unblocked MCP session.
-The receipt POST is synchronous
-and best effort. Failure logs a warning. A receipt proves neither execution
+For an ordinary enrollment, the receipt POST is synchronous and best
+effort. A [managed worker](managed-workstation.md) requires a successful
+receipt before dispatch. A receipt proves neither execution
 nor the absence of a stale client.
 
 To opt in to transport outage recovery, set both an absolute
@@ -187,8 +192,8 @@ provides no guarantee that every host operation was reported.
 This reference uses a single PostgreSQL database, with one publication history
 and independent signed version assignments. Use separate deployments for independent teams.
 Operators must supply backups, retention, access controls, resource limits
-and monitoring. There is no built-in browser UI, multi-node replication,
-signed policy attestation or assurance that unmanaged hosts run Denyx.
+and monitoring. The dashboard is a separate private project. A signed policy authenticates
+the release. It cannot attest to execution on an unmanaged host.
 The [threat model](04-security-threat-model.md) covers local assumptions.
 
 ## Independent audit checkpoints

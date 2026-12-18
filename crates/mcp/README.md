@@ -9,11 +9,17 @@ clients) can ask the agent to perform filesystem, network,
 subprocess, and environment operations — and have those operations
 re-checked against a TOML policy before they happen.
 
+One MCP request can produce several effect records and one result.
+Correlate them by producer and request ID. Native host tools and other
+MCP servers are outside this server's audit scope.
+
 ## Install
 
 ```sh
 cargo install denyx-mcp
 ```
+
+For current checkout features, follow the [source build](https://github.com/Spin42/denyx/blob/main/docs/07-install.md).
 
 ## Wire it into Claude Code
 

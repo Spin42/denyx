@@ -8,18 +8,13 @@
 > hardware. Native (no-VM) macOS builds also compile but are similarly
 > untested. If something doesn't work, please
 > [open an issue](https://github.com/Spin42/denyx/issues) or send a
-> PR. See the [README's Prerequisites table](../README.md#prerequisites)
-> for the native-vs-VM trade-off.
+> PR. See [installation options](07-install.md).
 >
-> **As of v0.4.0, the native install is the recommended path on
-> macOS** — the wasm-sandboxed Starlark runner ships in the host
-> binary and runs natively. The Lima-VM shape below is still useful
-> if you want Claude Code v2's OS sandbox stanza exercised against a
-> real Linux kernel (its `bwrap` backend is Linux-only), or VM-level
-> isolation around the host process itself. The legacy
-> `[subprocess].sandbox = "bwrap"` field is deprecated in v0.4.0;
-> Denyx does not isolate child processes the script spawns regardless
-> of whether the host is in a VM.
+> Native Wasm contains the Starlark interpreter. A native child on this
+> platform runs unconfined under the default `auto` setting. Inside Linux,
+> child confinement depends on the guest kernel and selected backend.
+> Review [the subprocess policy](06-policy-file.md#subprocess-is-a-privilege-boundary)
+> and test it inside the guest.
 
 This is the **VM-hosted** macOS deployment shape: **run `denyx-mcp`
 inside a lightweight Linux VM (Lima) and let your host's MCP client
@@ -177,7 +172,7 @@ natively on macOS, which is fine: `limactl shell` is what runs it.
 > ```sh
 > cd ~/Projects/denyx     # or wherever you cloned
 > limactl shell denyx -- bash -lc \
->   "cd '$PWD' && cargo build --release"
+>   "cd '$PWD' && rustup target add wasm32-wasip1 && bash scripts/build-runtime-starlark.sh && cargo build --release"
 > ```
 >
 > The MCP-config path then becomes the absolute `target/release/denyx-mcp`
@@ -276,7 +271,7 @@ limactl shell denyx -- bash -lc \
 ```
 
 (Or, if you're on the build-from-source path:
-`cd ~/Projects/denyx && git pull && limactl shell denyx -- bash -lc "cd '$PWD' && cargo build --release"`.)
+`cd ~/Projects/denyx && git pull && limactl shell denyx -- bash -lc "cd '$PWD' && rustup target add wasm32-wasip1 && bash scripts/build-runtime-starlark.sh && cargo build --release"`.)
 
 The binary path doesn't change, so your Claude Code MCP config
 keeps working.

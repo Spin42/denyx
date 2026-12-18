@@ -10,22 +10,10 @@ The prompt is project-specific by design: every file it writes lands in
 the current working directory. Nothing is installed system-wide; nothing
 in `~/.config/...` is touched.
 
-> **Prerequisite — install Denyx first.** The default install is:
->
-> ```sh
-> cargo install denyx-cli denyx-mcp
-> ```
->
-> Both binaries land in `~/.cargo/bin/` and should already be on your
-> `$PATH`. Build-from-source is a fallback for unreleased features or
-> contributors: clone `Spin42/denyx`, run `cargo build --release`, and
-> the prompt will pick up `<repo>/target/release/{denyx,denyx-mcp}`.
->
-> On **macOS** the binaries are installed inside a Lima VM (see
-> [docs/macos-deployment.md](../docs/macos-deployment.md)). On
-> **Windows** they go inside WSL2 (see
-> [docs/windows-deployment.md](../docs/windows-deployment.md)). On
-> **Linux** they install as host binaries.
+> Install the [full CLI and MCP server](../docs/07-install.md#full-runtime)
+> before using this prompt. Review any proposed permissions and confirm
+> effective routing after restarting the host. For audit-only use, follow
+> [the native hook guide](../docs/onboarding.md) instead.
 
 ---
 
@@ -527,11 +515,10 @@ If the smoke test passes, tell the user:
     project's directory**. Doctor is operator-facing and lives
     outside the gated agent session by design — it's read-only
     and never modifies the policy.
-  - After the restart, the model sees the `denyx-mcp` tools but
-    NOT the host's built-in `Bash`/`Read`/`Write`/`Edit`/`Glob`/
-    `Grep`/`WebFetch`/`WebSearch` tools — those were disabled in
-    Step 4. Every effecting operation in this project now goes
-    through Denyx and is gated by `denyx.toml`.
+  - Ask the operator to verify the effective tool list after restart.
+    Check a permitted and a denied request through Denyx and inspect the
+    log. Other available tools can bypass both policy and audit.
+
   - With `--sandbox auto` (the default), Claude Code's own
     OS-level sandbox stanza is also wired in — bubblewrap on
     Linux/WSL2, Seatbelt on macOS. This is defense-in-depth at
@@ -580,15 +567,11 @@ Tell the user:
     run, on by default (`[subprocess].sandbox = "auto"`). If that
     sandbox cannot be enforced, the command does not run. On macOS,
     Windows and kernels without Landlock, commands run unconfined
-    with a warning; a confined command's network is unfiltered once
-    the policy grants any network. If you need more, run inside a
+    with a warning. A confined child does not inherit HTTP grants. If you need more, run inside a
     VM or container.
-  - Audit logs default to `./.denyx/audit.jsonl` (set by
-    host-config) and stay out of the policy's `write_allow`,
-    so the agent can't tamper with the record. To rotate to
-    a long-lived path like `/var/log/denyx/audit.jsonl`, edit
-    the `--audit-log` arg in the MCP config and `chattr +a` the
-    file so it's append-only.
+  - Confirm the configured audit destination. Keep the log outside
+    agent-writable paths. Independent checkpoints or a separate collector
+    are needed to detect loss beyond the retained local chain.
 
 Stop after Step 6. Don't proceed to other tasks unless the user asks.
 ````

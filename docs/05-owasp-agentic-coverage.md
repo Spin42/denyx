@@ -2,6 +2,10 @@
 
 > ← [Back to docs README](README.md)
 
+> This assessment covers the local runtime tests. It does not evaluate
+> [managed sessions](managed-workstation.md), central reporting or the
+> configuration of a real CI runner.
+
 This is an **empirical** scoring of how Denyx maps to the
 [OWASP Top 10 for Agentic Applications](https://genai.owasp.org/2025/12/09/owasp-top-10-for-agentic-applications-the-benchmark-for-agentic-security-in-the-age-of-autonomous-ai/)
 (ASI-01 through ASI-10), accompanied by concrete tests in

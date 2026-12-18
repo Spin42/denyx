@@ -2,6 +2,10 @@
 
 > ← [Back to docs README](README.md)
 
+For a profile created by `denyx init`, start with `denyx status --json`
+and confirm a live request in `denyx history`. A project scan cannot
+establish that the host delivered an event.
+
 Three binaries ship a `doctor` subcommand. **`denyx doctor` is the
 canonical entry point** — single command for "is my Denyx setup
 right?", with a `--fix` flag for mechanical auto-fixes. The two

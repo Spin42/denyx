@@ -2,37 +2,25 @@
 
 > ← [Back to docs README](README.md)
 
-This is the one-page review companion. If you're a security engineer
-sitting down with the codebase for the first time, **read this first**
-— it lists exactly what Denyx claims to defend against, what it
-explicitly does *not* defend against, and where the trust boundaries
-sit. Everything below is what you should hold the implementation
-accountable to.
+Start by identifying the adapter. Observe records submitted native
+attempts without evaluating a policy. Advisor evaluates without a veto.
+Protect can veto a delivered request. Runtime controls apply to operations
+inside Denyx. No adapter establishes complete host coverage.
 
-For the systematic post-implementation bypass review, see
-[security-audit.md](security-audit.md). For the AI-driven adversarial
-pentests (Round 1: Sonnet + Opus against the IFC layer; Round 2: local
-models against step-injection; Round 3: Sonnet 5 + Fable 5 against the
-IFC layer and the subprocess command gate), see
-[security-pentest-report.md](security-pentest-report.md),
-[security-pentest-r2-tool-poisoning.md](security-pentest-r2-tool-poisoning.md),
-and
-[security-pentest-r3-argv0-and-chunking.md](security-pentest-r3-argv0-and-chunking.md).
-For the policy file reference, see [06-policy-file.md](06-policy-file.md).
+See [security evidence](README.md#security-evidence) for the five automated
+rounds and subsequent changes. The [workflow guide](agent-workflows.md)
+explains what can be inferred from each event.
 
 ## What Denyx is
 
-A Rust runtime that runs Starlark agent code under a TOML-declared
-policy. Three crates do the work: `denyx-policy` parses and resolves
-the policy; `denyx-host` embeds Starlark and enforces the policy at
-every effecting builtin (`fs.*`, `net.*`, `subprocess.exec`,
-`env.read`); `denyx-mcp` exposes the same enforcement over JSON-RPC
-to MCP-aware orchestrators. There is no plugin model and no dynamic
-policy: both adapters dispatch effects through
-`crates/host/src/effects.rs`.
+The Rust policy crate resolves rules. The CLI can observe native
+requests, evaluate them or submit scripts. The MCP server exposes runtime
+tools over JSON-RPC. A remote policy can change between calls according
+to the [refresh rules](server-protocol.md#policy-fetch). Both script
+runners dispatch operations through [shared host code](../crates/host/src/effects.rs).
 
 `denyx-host` ships with two interchangeable runners. The default
-`WasmRunner` (selected by `denyx run` / `denyx-mcp` in v0.4.0+; pass
+`WasmRunner` (selected by `denyx run` / `denyx-mcp` in v0.4.0+; legacy invocations accept
 `--no-wasm` to opt out) loads the `starlark-rust` interpreter compiled
 to `wasm32-wasip1` from `denyx-runtime-starlark` and runs it under
 `wasmtime` — the Starlark interpreter executes inside a wasmtime
@@ -62,7 +50,7 @@ result on the wasm path.
 | **Agent following an HTTP redirect to a denied host** | `net.http_*` does not auto-follow 3xx; the call returns a typed error and the script must re-issue against the new URL (which gets gated again). |
 | **Agent reading a denied path via a symlink the operator allowed** | `fs.*` canonicalize paths before the policy check; the symlink target — not the symlink itself — is what the policy sees, including for a dangling link that a write would create through. Both runners perform the IO on that checked path, never on the string the script passed. |
 | **Agent modifying its own policy or audit log** | `Policy::guard_audit_log` and the self-writable guard refuse to start if the policy file or audit log is reachable to the agent under any of `write_allow` / `delete_allow`. The subprocess argv gate refuses the loaded policy file as an argument, so `cp evil.toml denyx.toml` is denied even when `read_allow` covers it. `secure-defaults` also denies the agent-host and git configuration a later session trusts: the project's `.mcp.json`, `.claude/` settings, commands, agents, skills and hooks, `opencode.json` and `.git/hooks/`, and the home `~/.claude/settings*.json`, `~/.claude/CLAUDE.md`, `~/.claude.json` and `~/.config/opencode/`. Other files a later process executes (build scripts, CI workflows, binaries the host launches) are protected only by the operator's allow-lists. See [Round 5 report](security-pentest-r5-wasm-rawpath-and-sandbox-parity.md). |
-| **A confined subprocess escaping its OS sandbox** *(`sandbox = "landlock"`, or `"auto"` where Landlock is available)* | Landlock restricts the child's filesystem to the policy's grants, split around `[filesystem].deny` matches so a denied entry is never granted, and requests the ABI V6 signal and abstract-socket scopes where supported. The seccomp layer denies `AF_UNIX` sockets (same-user daemons such as the session D-Bus or `systemd --user` run commands outside any sandbox), namespace creation through `unshare`, `clone` and `clone3`, and creation of IPv4 and IPv6 sockets even when HTTP is allowed. If Landlock or seccomp cannot be installed, or Landlock reports nothing enforced, the spawn fails. See [Round 5 report](security-pentest-r5-wasm-rawpath-and-sandbox-parity.md). |
+| **Selected subprocess filesystem, socket and namespace operations** *(`sandbox = "landlock"`, or `"auto"` where Landlock is available)* | Landlock applies filesystem rules derived from system paths and policy grants, with splits around denied entries, and requests the ABI V6 signal and abstract-socket scopes where supported. The seccomp layer denies `AF_UNIX` sockets (same-user daemons such as the session D-Bus or `systemd --user` run commands outside any sandbox), namespace creation through `unshare`, `clone` and `clone3`, and creation of IPv4 and IPv6 sockets even when HTTP is allowed. If Landlock or seccomp cannot be installed, or Landlock reports nothing enforced, the spawn fails. See [Round 5 report](security-pentest-r5-wasm-rawpath-and-sandbox-parity.md). |
 | **Failed remote policy refresh** | A required fetch fails closed by default. Opt-in offline use verifies the signed snapshot and bounds age and expiry. MCP checks age and expiry before tool dispatch. |
 | **Untrusted MCP client selecting worker settings** | The [Linux service](managed-workstation.md) fixes the worker command and environment outside the harness. The socket test exercises signed releases, blocked admission and policy denial. The administrator must protect the service identity and configuration. |
 | **Producer reading operator data** | The separate management listener checks independent operator credentials. Loopback tests rejected producer access and viewer mutations. Each operator can read all projects in one database. |

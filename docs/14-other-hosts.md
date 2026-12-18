@@ -1,19 +1,13 @@
 # Denyx in VSCode (Copilot, Continue, Cline) and Cursor
 
-> ⚠ **Status: not thoroughly tested yet.** Denyx is exercised end-to-end with
-> Claude Code and opencode (eval suite, pentest, fuzz, integration tests).
-> The integrations on this page are wired via the same MCP pattern, with
-> the host-specific config paths and file shapes adapted. The MCP entries
-> *should* work universally (any MCP-aware host loads servers the same way);
-> the host-side **lockdown** layer — what disables built-in tools so the
-> model can't bypass Denyx — varies and is incomplete for some hosts. Read
-> the per-host notes and treat as "should work, please file an issue when
-> you confirm or break it."
+These are configuration examples with limited host testing. Confirm
+that your exact client version launches the stdio server and delivers
+a test request. Verify the event at the receiver before relying on audit.
 
 ## What MCP-aware host integration means
 
-Denyx-mcp is a stdio JSON-RPC server. **Any host that loads MCP servers
-can route tool calls through it.** That part is universal.
+A client that launches `denyx-mcp` can expose the Denyx tools alongside
+other tools. Only calls routed through Denyx appear in its runtime log.
 
 The Denyx threat model also requires *disabling* the host's built-in
 effecting tools — `Read`, `Write`, `Edit`, `Bash`-equivalents, web fetch
@@ -182,11 +176,9 @@ the Denyx gate is additive rather than mandatory.
 | **Copilot** | `.vscode/settings.json` | per-call approval only | — | ⚠ |
 | **Cline** | extension storage (manual) | per-call approval only | — | ⚠ |
 
-**If your threat model treats the lockdown layer as load-bearing**
-(must guarantee the model can't bypass Denyx), use **Claude Code**,
-**opencode**, or **Continue**. Cursor / Copilot / Cline put the gate
-in front of `denyx_*` calls but leave the host's built-ins available
-in parallel.
+Treat this table as a starting point for verification. A check mark
+indicates a configuration path. It cannot establish exclusive routing
+in a live session. See [managed deployment assumptions](managed-workstation.md).
 
 **Reporting issues:** if a config below worked or didn't, please open
 an issue at https://github.com/Spin42/denyx/issues with the host

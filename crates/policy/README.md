@@ -25,27 +25,22 @@ If you want to **execute** policy-gated Starlark, depend on
 
 ## Quick example
 
-```rust,ignore
+```rust
 use denyx_policy::{Policy, PolicyFile};
-use std::path::PathBuf;
+use std::path::Path;
 
-let toml = r#"
-inherits = "secure-defaults"
+fn check() -> Result<(), Box<dyn std::error::Error>> {
+    let file = PolicyFile::from_toml_str(r#"
+        inherits = "secure-defaults"
+        [filesystem]
+        read_allow = ["src/**"]
+    "#)?.resolve_inheritance()?;
+    let policy = Policy::from_file(file, std::env::current_dir()?)?;
+    policy.check_fs_read(Path::new("src/main.rs"))?;
+    assert!(policy.check_fs_read(Path::new("private.txt")).is_err());
+    Ok(())
+}
 
-[filesystem]
-read_allow  = ["src/**"]
-write_allow = ["/tmp/**"]
-
-[network]
-http_get_allow = ["api.github.com"]
-"#;
-
-let file = PolicyFile::from_toml_str(toml)?;
-let policy = Policy::from_file(file, PathBuf::from("."))?;
-
-policy.check_fs_read(std::path::Path::new("src/main.rs"))?;
-assert!(policy.check_fs_read(std::path::Path::new("/etc/passwd")).is_err());
-# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Status

@@ -103,38 +103,16 @@ prefix.
 
 ## Why disabling opencode's built-in tools is required
 
-`denyx host-config` writes the lockdown automatically; this
-section explains *why* it's non-negotiable.
+Native tools can reach files, commands and the network independently of
+MCP. If these routes remain open, a call can bypass both the Denyx policy
+and its audit trail. The generated project settings disable selected tools
+and use a default-deny permission rule with a Denyx exception.
 
-opencode ships with built-in `bash`, `read`, `write`, `edit`,
-`glob`, `grep`, `webfetch`, `websearch` tools that touch the
-filesystem, network, and shell **directly** — they do NOT go
-through any MCP server. If only `denyx-mcp` is wired and the
-built-ins remain enabled, the model sees two paths to read a
-file (`read` vs. `denyx__denyx_fs_read`) and picks the cheaper,
-ungated one. Result: placebo sandbox.
-
-`host-config` writes (or merges into) `./opencode.json`:
-
-- A `tools` block with every built-in effecting tool set to
-  `false`. `tools: false` removes the built-in entirely — the
-  model never sees it in its tool list.
-- A `permission` block with `"*": "deny"` and `"denyx*": "allow"`.
-  This is opencode's **deny-by-default whitelist**: every tool
-  denied unless explicitly allowed. The `tools: false` denies
-  cover the built-ins opencode ships *today*; the
-  `permission: "*": "deny"` whitelist also catches:
-  - Future opencode versions adding new built-in tools.
-  - Other MCP servers exposing equivalent capabilities (e.g. a
-    `filesystem-mcp` with a `read_file` tool, or `shell-mcp`
-    with `run_command`).
-  This is the strongest shape: Denyx is the only path the model
-  has to side-effects, period. New tools are denied by default
-  until you explicitly allow them.
-
-The lockdown is project-local: `./opencode.json` only affects
-sessions started in that directory. Restart opencode after
-running `host-config` so it picks up the new file.
+Restart the client and inspect the effective configuration. Check other
+MCP servers, plugin tools and any name matching an allowed prefix. Confirm
+that a harmless denied file cannot be read through an alternate tool.
+Recheck after client upgrades. For a separate protected launch path,
+see [managed headless clients](managed-clients.md).
 
 ### Allowing additional servers alongside Denyx
 
