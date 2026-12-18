@@ -1,36 +1,79 @@
 # Denyx
 
-[![CI](https://github.com/Spin42/denyx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Spin42/denyx/actions/workflows/ci.yml)
-[![codecov](https://codecov.io/gh/Spin42/denyx/branch/main/graph/badge.svg)](https://codecov.io/gh/Spin42/denyx)
+**Denyx helps teams control what AI agents can do and audit the tools they use.** Whether developers use coding assistants or agents run in automated workflows, you can apply your existing access rules and investigate what happened when something goes wrong.
 
-**Two agents, one CI job. Who gets to read the test report?**
+An agent that writes release notes might have access to the same private
+test reports as the developer who started it. If it asks to open one,
+what should happen? With Denyx connected to Claude Code, you decide.
 
-The reviewer needs the results. The documentation agent only needs the
-public API. Give both the runner’s credentials and either can reach the
-same files. A green check at the end of the job tells you little about
-which agent asked for what.
+![Choose one response to a private file request. Observe records it, Advisor flags it without blocking it, and Protect asks Claude Code to block it.](assets/request-modes.svg)
 
-Denyx is a Rust CLI and MCP server that records agent tool requests and
-checks operations against a policy you control. **Audit alone is a useful
-place to stop.** Keep the agent’s existing permissions, see what a proposed
-rule would block, or enforce different rules for each agent.
+**You can use Denyx for auditing alone.** Observe records requests without
+changing permissions. Advisor flags requests that would break a proposed
+rule. Protect asks Claude Code to block them.
 
-[Try it locally](#quickstart) · [Run multiple agents](docs/agent-workflows.md) · [Configure team policy](docs/11-denyx-for-teams.md) · [Read the security limits](#security-and-project-status)
+[Evaluate Denyx for your team](#what-to-test-in-a-pilot) · [Try it locally](#quickstart) · [Security limits](#security-and-project-status)
 
-## What changes when you use Denyx?
+## When something goes wrong
 
-| What you need | What Denyx does | Where the evidence ends |
-|---|---|---|
-| Different access for agents in one job | A [managed worker](docs/managed-workstation.md#agent-sessions) checks the signed policy assigned to each runner and agent pair. | A trusted supervisor must choose the identity and prevent alternate access. |
-| A record of what happened inside one tool call | The [MCP runtime](docs/08-quickstart.md) can link a request to individual file, network, command and environment operations and the final result. | Native tools and other MCP servers can bypass this route. |
-| An audit trail without new permission rules | The [Claude Code hook](docs/onboarding.md) groups submitted requests by session, capability and decision. | A request to run a command tells you nothing about its exit status. |
-| A policy rollout across projects | [Central reporting](docs/agent-workflows.md#shared-policy) lets you compare advisory decisions by producer and policy revision before enabling enforcement. | A policy receipt alone cannot establish that every action used that revision. |
+Imagine a draft includes information from a private report. Did the assistant
+ask to read that file? Was the request denied? Did a read actually succeed?
+
+- **On a developer’s computer**, the Claude Code connection records
+  requests and Denyx’s decisions. You can see that a session requested
+  a file read, edit or command. The default record omits filenames and
+  command text. It cannot confirm which file was opened or whether the
+  command ran.
+- **When Denyx runs the work**, it can link a tool call to the individual
+  operations inside it and their results. For example, a file read can
+  succeed even if a later attempt to send data fails. Looking only at the
+  final error would hide that first step.
+
+[See what each record contains](docs/agent-workflows.md#reading-a-combined-trail).
+Denyx only sees work routed through it. A gap in the record cannot establish
+that nothing happened.
+
+## Apply your existing rules to automated work
+
+Your release process may already say that reviewers can inspect private
+test results, writers can use only public material, and a person must
+approve publication. Give the agents those same limits even when they
+work in the same automated job.
+
+![The reviewer can read the test report. The documentation writer can read public files only, so the same report is denied.](assets/job-permissions.svg)
+
+A developer translates the access rules into a Denyx policy. The team
+keeps human approval in its existing release process and gives publishing
+credentials only to the approved release step. Denyx does not interpret
+a company handbook or certify compliance.
+
+[Try both roles locally](docs/agent-workflows.md#try-both-roles-locally).
+For ongoing enforcement, the software starting the job must select the
+right identity and prevent agents from using other routes to the files.
+
+## What to test in a pilot
+
+1. **Start on one computer.** Connect a trusted Claude Code project. Ask
+   for a harmless file read and confirm it appears in the local history.
+   Local use needs no Denyx account or central service.
+2. **Test a proposed rule.** Pick a file the assistant should leave alone.
+   Check that Advisor flags the request while ordinary work still goes through.
+   Try Protect on the same request in a test project.
+3. **Decide whether you need shared oversight.** Teams can send records
+   to one place and distribute common rules independently. Compare the
+   rule version and decision for each agent before rolling out a change.
+
+**What’s included.** This public project includes the local tools and
+[specifications for connecting a service](docs/server-protocol.md).
+Central reporting needs a compatible receiver. Centrally assigned agent
+permissions need a managed service and a protected worker. The reference
+service and dashboard are private and are not included in this repository.
 
 ## Quickstart
 
-Send the same file request three times. Observe records it, Advisor shows
-what the policy would do, and Protect refuses it. This local exercise needs
-no model, account, running agent or central service.
+Try the three responses in the first diagram without connecting a live
+assistant. This exercise sends a simulated request. It opens no private
+file and changes no Claude Code settings.
 
 From the root of this checkout on a POSIX host with current Rust and Cargo,
 install the lightweight CLI. This installs a binary named `denyx`. If you
@@ -97,7 +140,14 @@ default hook record omits filenames, arguments and output. A missing hook
 leaves gaps, and configuration or log errors can interrupt a request.
 The demo created only local project files and installed no live hook.
 
-## One tool call, two decisions
+## What developers can check
+
+Denyx ships a command-line tool and a server for the Model Context Protocol
+(MCP), which lets AI assistants call tools. The Claude Code hook sees requests
+before execution. The Denyx runtime can also execute a script and check
+the operations inside it.
+
+### One tool call, two decisions
 
 A model can follow an injected instruction. A gateway might see a single
 request to run the following Starlark script. The second filename only
@@ -117,7 +167,7 @@ A general policy engine can make decisions wherever an application calls
 it. Denyx provides the runtime that performs these operations and checks
 their arguments. [Compare approaches](docs/comparison.md).
 
-## Shared policy and automated jobs
+## Connecting your team
 
 **Collect events from several agents.** Configure a compatible HTTPS
 collector through `DENYX_AUDIT_URL` in the launcher environment and run
@@ -138,11 +188,10 @@ An agent with an unrestricted runner shell can skip the worker. The
 [managed launcher](docs/managed-clients.md) documents specific Linux
 setups for Codex, Hermes, OpenCode and OpenClaude.
 
-This repository includes the [producer protocol](docs/server-protocol.md),
-[schemas](protocol/) and deployment examples. The reference management
-service and dashboard are private. Local use requires neither.
-
 ## Security and project status
+
+[![CI](https://github.com/Spin42/denyx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Spin42/denyx/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/Spin42/denyx/branch/main/graph/badge.svg)](https://codecov.io/gh/Spin42/denyx)
 
 Pre-1.0, largely AI-written, with no independent human security review
 documented. Use disposable environments and low-value credentials while
