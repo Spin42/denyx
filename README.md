@@ -8,7 +8,7 @@ You ask an AI agent to clean up old build files overnight. It finds two copies o
 
 To enforce that rule, route deletions through Denyx and close other paths, such as an unrestricted shell. The audit trail helps you show whether the job followed your policy. It cannot prove regulatory compliance on its own.
 
-[Try your agent](#quickstart) · [Test a policy](docs/08-quickstart.md) · [Evaluate a rollout](#what-to-test-in-a-pilot)
+[How it works](#how-it-works-in-practice) · [Try your agent](#quickstart) · [Test a policy](docs/08-quickstart.md) · [Evaluate a rollout](#what-to-test-in-a-pilot)
 
 ## What Denyx can do
 
@@ -16,9 +16,7 @@ To enforce that rule, route deletions through Denyx and close other paths, such 
 
 ### Set limits for each agent or automated job
 
-**Run multi-step tasks in a sandbox.** An agent can submit a short script in Starlark, a Python-like language. By default, Denyx runs the Starlark interpreter inside a [WebAssembly sandbox](docs/wasm-sandbox.md) using Wasmtime. The script must ask Denyx to access files, contact a service or launch a command.
-
-Denyx checks [each operation](docs/06-policy-file.md#capabilities-are-derived-not-declared) against the agent’s policy as the script runs. In the cleanup example, one script can request both deletions. Permission to delete the first file gives it no permission to delete the second.
+Run multi-step Starlark scripts in a [WebAssembly sandbox](docs/wasm-sandbox.md). Choose which [operations](docs/06-policy-file.md#capabilities-are-derived-not-declared) each agent can perform and which resources it can reach.
 
 | What you control | Example rule |
 |---|---|
@@ -35,6 +33,17 @@ Denyx checks [each operation](docs/06-policy-file.md#capabilities-are-derived-no
 - **Require approval.** Pause selected operations, such as deleting a file or running a particular command, for [human review](docs/06-policy-file.md#requires_approval) where the client supports it.
 - **Manage policies centrally.** Distribute [signed policies](docs/11-denyx-for-teams.md#sign-and-restrict-policy) and assign different permissions to agents in the same workflow.
 - **Review activity across agents.** Verify local audit logs, collect events centrally and [queue reports during outages](docs/11-denyx-for-teams.md#queued-delivery). Central features require a compatible service. The reference server and dashboard are private.
+
+## How it works in practice
+
+You still ask your agent to “clean up old build files.” What changes is who gets to carry out the request.
+
+1. **You set the rule once.** Give the cleanup job a policy that permits deletion only under `build/`. Configure the agent to use Denyx for file operations and disable other ways to delete files.
+2. **The agent submits the work.** It calls the `denyx_run` tool through the Model Context Protocol (MCP), a standard way for agents to use tools. The agent supplies a short script in Starlark, a Python-like language. An automated job can also run a reviewed script directly with `denyx run`.
+3. **Denyx checks each action.** By default, Wasmtime runs the Starlark interpreter in a sandbox. Each time the script asks to delete a file, Denyx checks the actual path against the rule before touching the file.
+4. **You can see what changed.** The agent gets an error when Denyx blocks deletion of `src/app.js`. The audit log shows that `build/app.js` was already deleted. A later denial does not undo earlier work.
+
+**Just want visibility?** The quickstart below connects a hook that records tool requests before the agent acts. Your agent keeps its existing permissions. To try enforcement instead, [run a safe example with two file reads](docs/08-quickstart.md).
 
 ## Quickstart
 
@@ -111,10 +120,6 @@ permissions need a managed service and a protected worker. The reference
 service and dashboard are private and are not included in this repository.
 
 ## What developers can check
-
-Denyx ships a command-line tool and a server for the Model Context Protocol
-(MCP), which lets AI assistants call tools. All five native connections support observation. Only the Claude Code hook also supports [previewing and enforcing rules](docs/onboarding.md#add-policy-evaluation-before-blocking) on native requests. The Denyx runtime can also execute a script and check
-the operations inside it.
 
 ### One tool call, two decisions
 
