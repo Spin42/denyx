@@ -16,13 +16,15 @@ To enforce that rule, route deletions through Denyx and close other paths, such 
 
 ### Set limits for each agent or automated job
 
-The [Denyx runtime](docs/06-policy-file.md#capabilities-are-derived-not-declared) checks each operation against the policy you choose for that agent or job.
+**Run multi-step tasks in a sandbox.** An agent can submit a short script in Starlark, a Python-like language. By default, Denyx runs the Starlark interpreter inside a [WebAssembly sandbox](docs/wasm-sandbox.md) using Wasmtime. The script must ask Denyx to access files, contact a service or launch a command.
+
+Denyx checks [each operation](docs/06-policy-file.md#capabilities-are-derived-not-declared) against the agent’s policy as the script runs. In the cleanup example, one script can request both deletions. Permission to delete the first file gives it no permission to delete the second.
 
 | What you control | Example rule |
 |---|---|
 | **Files** | Let a coding agent read the project, write tests and delete files only in the build folder. |
 | **Websites and APIs** | Let a reviewer fetch issues but prevent it from posting comments. Choose allowed hosts separately for GET, POST, PUT, PATCH and DELETE. |
-| **Commands** | Allow a test runner, restrict its arguments and [sandbox the process](docs/06-policy-file.md#subprocess-is-a-privilege-boundary) to limit what it can access. |
+| **Commands** | Allow a test runner and restrict its arguments. External commands run outside the interpreter sandbox. On Linux, configure [Landlock or bubblewrap](docs/06-policy-file.md#subprocess-is-a-privilege-boundary) to restrict them separately. |
 | **Environment variables** | Let a job read the build number while denying access to the deployment key variable. |
 | **Sensitive data** | Mark data as local only. In [strict mode](docs/06-policy-file.md#runtime), block further tool calls and printed output after a script reads it. |
 | **Runaway jobs** | Set deadlines for operations and cap calls per script or per action type. For example, stop a retry loop after ten GET requests. |
