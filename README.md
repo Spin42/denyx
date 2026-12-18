@@ -20,13 +20,29 @@ Imagine the agent finds two files named `app.js`. One is a generated copy in the
 
 **The agent writes the steps. You control what those steps can do.** Starlark is a small, Python-like language that lets an agent combine several operations in one tool call. Denyx supplies the functions that let a script touch files, contact websites or start programs. That gives Denyx a place to check each operation before it runs.
 
+### Which files can the script change?
+
 Suppose the cleanup script reads a filename from `cleanup.txt`. You can’t tell which file it will try to delete by looking at the script alone.
 
 ![The Starlark script reads a path from cleanup.txt and calls fs.delete(path). Denyx checks the path outside the sandbox. It allows build/app.js and blocks src/app.js.](assets/starlark-control.svg)
 
 In two local runs, we changed only the filename in `cleanup.txt`. Denyx deleted the build copy on the first run and blocked deletion of the source file on the second. The audit log recorded both reads and both deletion attempts.
 
-**Where control lives.** Denyx [checks the script before execution](docs/03-architecture.md#script-execution). By default, Wasmtime then runs the Starlark interpreter inside a [WebAssembly sandbox](docs/wasm-sandbox.md). The policy stays outside, in the Denyx host. That’s where Denyx checks the actual filename when the script calls `fs.delete`. External programs run outside this sandbox and need [separate restrictions](docs/06-policy-file.md#subprocess-is-a-privilege-boundary).
+### What can the script reveal after a local-only read?
+
+Suppose you want an agent to count customers without seeing their IDs. Marking `customers.txt` as [local-only](docs/06-policy-file.md#how-local-only-works) lets the script read the file on your machine. What can it print back to the agent?
+
+![In six Starlark runs, default handling printed the count of 3, redacted the whole file and exposed the first ID when printed alone. Strict output control blocked all three requests.](assets/starlark-local-only.svg)
+
+We tested three print requests under two policies using fictional IDs. **Default redaction let the first ID through** when the script printed it separately. It recognizes the full value and certain transformations, so it cannot guarantee that only the count leaves the script.
+
+With [strict output control](docs/06-policy-file.md#runtime) enabled, Denyx blocked all three attempts, including the count. Set `no_output_after_local_only_read = true` under `[runtime]` to block further printing and tool calls for the rest of that run.
+
+**If the agent needs only the count**, have a trusted job calculate it first. Give the agent access to the count file and deny access to the customer list.
+
+### Where Denyx enforces the rules
+
+Denyx [checks the script before execution](docs/03-architecture.md#script-execution). By default, Wasmtime then runs the Starlark interpreter inside a [WebAssembly sandbox](docs/wasm-sandbox.md). The policy stays outside, in the Denyx host. That’s where Denyx checks the actual filename when the script calls `fs.delete`. External programs run outside this sandbox and need [separate restrictions](docs/06-policy-file.md#subprocess-is-a-privilege-boundary).
 
 Agents submit scripts through the `denyx_run` tool over the Model Context Protocol (MCP). Automated jobs can run a reviewed script directly with `denyx run`. Audit-only hooks don’t run Starlark.
 

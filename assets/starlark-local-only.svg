@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="420" viewBox="0 0 760 420" role="img" aria-labelledby="title description">
+  <title id="title">What can a Starlark script print after reading a local-only file?</title>
+  <desc id="description">Six local tests with three fictional customer IDs. Default handling printed the count, redacted the entire file and exposed the first ID when requested separately. Strict output control blocked all three print attempts.</desc>
+  <rect x="1" y="1" width="758" height="418" rx="22" fill="#f6f8fc" stroke="#cad5e1" stroke-width="2"/>
+  <g font-family="Inter, Arial, sans-serif" fill="#172d4a">
+    <rect x="24" y="22" width="712" height="111" rx="16" fill="#172d4a"/>
+    <text x="50" y="61" font-size="24" font-weight="700" fill="#9cebd9">Starlark script</text>
+    <text x="710" y="60" font-size="22" fill="#cbdbee" text-anchor="end">Local-only file</text>
+    <path d="M50 76H710" stroke="#49637f" stroke-width="2"/>
+    <text x="50" y="112" font-family="ui-monospace, monospace" font-size="25" fill="#fff">data = <tspan fill="#91d8ff">fs.read</tspan>(<tspan fill="#ffdd9c">"customers.txt"</tspan>)</text>
+    <path d="M380 133v30m-8-8 8 8 8-8" stroke="#647c99" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <rect x="24" y="174" width="712" height="222" rx="15" fill="#fff" stroke="#cad5e1" stroke-width="2"/>
+    <path d="M24 229H736M24 284H736M24 339H736" stroke="#dae2eb" stroke-width="2"/>
+    <g font-weight="700" font-size="23" fill="#31558b">
+      <text x="46" y="209">Print request</text>
+      <text x="309" y="209">Default</text>
+      <text x="581" y="209">Strict</text>
+    </g>
+    <g font-size="24">
+      <text x="46" y="265">Row count</text>
+      <text x="46" y="320">Entire file</text>
+      <text x="46" y="375">First ID alone</text>
+      <g font-family="ui-monospace, monospace" font-size="23">
+        <text x="309" y="265">3</text>
+        <text x="309" y="320">[REDACTED]</text>
+        <rect x="296" y="347" width="211" height="41" rx="9" fill="#ffebc5"/>
+        <text x="309" y="375" fill="#813d0b">customer-A173</text>
+      </g>
+      <g font-weight="700" fill="#902d31">
+        <text x="581" y="265">Blocked</text>
+        <text x="581" y="320">Blocked</text>
+        <text x="581" y="375">Blocked</text>
+      </g>
+    </g>
+  </g>
+</svg>
