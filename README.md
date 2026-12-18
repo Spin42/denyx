@@ -2,7 +2,7 @@
 
 An AI agent cleaning up a project can delete a day’s work by mistake. If it happens in an overnight job, how do you find out what it tried to do? How do you stop it from happening again?
 
-**Denyx lets you audit tool requests across AI agents and set rules for what each one can do.** See which tools coding assistants use on your team’s computers and limit what automated jobs can change.
+**Denyx lets you control what AI agents can do and audit the tools they ask to use.** For coding assistants and automated jobs, Denyx checks each action routed through its runtime and blocks it before execution if your policy doesn’t allow it.
 
 [Quickstart](#quickstart) · [Team setup](#using-denyx-across-a-team) · [Documentation](docs/README.md)
 
