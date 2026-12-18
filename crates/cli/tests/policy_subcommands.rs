@@ -217,3 +217,55 @@ inherits = "secure-defaults"
     );
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn release_check_distinguishes_blocked_grants_from_narrow_exceptions() {
+    for (body, field) in [
+        (
+            "[filesystem]\nread_allow=['docs/**']\ndeny=['docs/private/**']",
+            "",
+        ),
+        (
+            "[filesystem]\nread_allow=['docs/**']\ndeny=['docs']",
+            "filesystem.read_allow",
+        ),
+        (
+            "inherits='secure-defaults'\n[filesystem]\nread_allow=['~/.ssh/**']",
+            "filesystem.read_allow",
+        ),
+        (
+            "[network]\nhttp_get_allow=['https://example.org/a']",
+            "network.http_get_allow",
+        ),
+        (
+            "[network]\nhttp_get_allow=['api.internal']\ndeny_hosts=['*.INTERNAL.']",
+            "network.http_get_allow",
+        ),
+        (
+            "[environment]\nallow_vars=['DENYX_AUTH_TOKEN']",
+            "environment.allow_vars",
+        ),
+        ("[runtime]\nmax_seconds=0", "runtime.max_seconds"),
+        (
+            "[runtime]\nmax_total_calls=1\n[runtime.max_calls_per_capability]\n'fs.read'=2",
+            "runtime.max_calls_per_capability",
+        ),
+    ] {
+        let path = write_policy("release", body);
+        let out = Command::new(BIN)
+            .args(["policy", "validate", "--release"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.success(),
+            field.is_empty(),
+            "{body}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains(field),
+            "{body}"
+        );
+    }
+}

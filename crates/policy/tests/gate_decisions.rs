@@ -852,17 +852,8 @@ fn bwrap_argv_starts_with_bwrap_and_includes_isolation_flags() {
 
 #[test]
 fn bwrap_argv_drops_netns_when_no_network_is_permitted() {
-    // Targets `delete !` on line 1358 (`if !any_net { ... }`) and
-    // each `delete !` on lines 1352-1357 (`!self.file.network
-    // .http_X_allow.is_empty()` and `!self.file.network
-    // .local_only_hosts.is_empty()`). With NO network listed, all
-    // is_empty() checks are true → originals' negations are false
-    // → any_net=false → --unshare-net is added.
-    //
-    // Mutant `delete !` on line 1358 (`if any_net { … }`) — adds
-    // --unshare-net only when any_net IS true (inverted intent),
-    // so with empty network argv would NOT have --unshare-net.
     let p = build("");
+    assert!(!p.any_network_capability_granted());
     let argv = p.bwrap_argv(&["echo".into(), "hi".into()], &[]);
     assert!(
         argv.iter().any(|a| a == "--unshare-net"),
@@ -871,20 +862,7 @@ fn bwrap_argv_drops_netns_when_no_network_is_permitted() {
 }
 
 #[test]
-fn bwrap_argv_keeps_netns_when_only_one_http_verb_is_permitted() {
-    // Targets each `||` → `&&` mutation on lines 1352-1357 (the
-    // any_net = !X.is_empty() || !Y.is_empty() || ... chain). With
-    // a SINGLE network field set, original any_net=true → no
-    // --unshare-net. Mutant && requires ALL fields to be
-    // simultaneously non-empty → any_net=false → --unshare-net
-    // wrongly added → child process can't reach the host.
-    //
-    // Plus targets each `delete !` (line 1352-1357 individually).
-    // For example, mutant on line 1352 makes the first OR-term
-    // is_empty() (true when http_get_allow is EMPTY); but here
-    // http_get_allow IS non-empty, so original term is true and
-    // mutant term is false. With other terms also false (other
-    // lists are empty), original any_net=true; mutant any_net=false.
+fn bwrap_argv_drops_netns_when_only_one_http_verb_is_permitted() {
     let p = build(
         r#"
 [network]
@@ -893,18 +871,14 @@ http_get_allow = ["api.github.com"]
     );
     let argv = p.bwrap_argv(&["echo".into(), "hi".into()], &[]);
     assert!(
-        !argv.iter().any(|a| a == "--unshare-net"),
-        "bwrap_argv with http_get_allow set must keep the netns \
-         (no --unshare-net); got {argv:?}"
+        argv.iter().any(|a| a == "--unshare-net"),
+        "bwrap_argv with http_get_allow set must drop the netns \
+         (--unshare-net); got {argv:?}"
     );
 }
 
 #[test]
-fn bwrap_argv_keeps_netns_for_each_http_verb_independently() {
-    // Same shape as above but exercises every `||` term in the
-    // chain (one per http_*_allow + local_only_hosts). Each `||`
-    // → `&&` mutation is killed by exactly one of the policies
-    // below.
+fn bwrap_argv_drops_netns_for_each_http_verb_independently() {
     let policies = vec![
         r#"[network]
 http_get_allow = ["x"]
@@ -927,10 +901,11 @@ local_only_hosts = ["x"]
     ];
     for toml in policies {
         let p = build(toml);
+        assert!(p.any_network_capability_granted());
         let argv = p.bwrap_argv(&["echo".into(), "hi".into()], &[]);
         assert!(
-            !argv.iter().any(|a| a == "--unshare-net"),
-            "any single network field non-empty must keep netns; \
+            argv.iter().any(|a| a == "--unshare-net"),
+            "any single network field non-empty must drop netns; \
              policy={toml:?} argv={argv:?}"
         );
     }
@@ -1147,26 +1122,126 @@ backend_url = "https://example.com"
     );
 }
 
-// ── translate_pattern, canonicalize_with_unresolved_tail (delete !) ──
-//
-// These two `delete !` mutations are reachable but their observable
-// effect requires specific path setups that are tricky to construct
-// from outside the crate (both functions are private and used only
-// internally during pattern compilation / sandbox-prefix derivation).
-// Documented here as known-equivalent at the public API level — the
-// glob-pattern matching tests in `policy.rs` exercise these
-// indirectly without uniquely distinguishing the mutated form.
-//
-// translate_pattern line 1692: `if !raw.contains('/')`. The mutant
-// `if raw.contains('/')` would prepend `**/ ` to paths that DO
-// contain '/' — i.e., absolute or sub-pathed patterns get a
-// recursive-prefix addition. In practice these patterns' compiled
-// globsets still match the same set of paths because the underlying
-// glob machinery handles `**/` prefixing as a wildcard expansion;
-// the existing pattern tests don't distinguish mutated vs original
-// outputs.
-//
-// canonicalize_with_unresolved_tail line 1957: a `delete !` inside a
-// recursion-termination check. Reachable only with deeply-nested
-// non-existent paths; the rest of the canonicalization pipeline
-// produces identical observable paths in normal use.
+#[test]
+fn single_star_stays_in_one_directory() {
+    let p = build("[filesystem]\nread_allow=['data/*']");
+    assert!(p.check_fs_read("data/report".as_ref()).is_ok());
+    assert!(p.check_fs_read("data/nested/report".as_ref()).is_err());
+}
+#[test]
+fn directory_denials_inherit_to_descendants() {
+    for deny in ["private/", "private", "data/private/"] {
+        let p = build(&format!("[filesystem]\nread_allow=['**']\ndeny=['{deny}']"));
+        assert!(
+            p.check_fs_read("data/private/report".as_ref()).is_err(),
+            "{deny}"
+        );
+        assert!(p.check_fs_read("data/public/report".as_ref()).is_ok());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn procfs_is_reserved_even_without_a_preset() {
+    let p = build("[filesystem]\nread_allow=['/proc/**','/**']");
+    for path in ["/proc/self/environ", "/proc/self/cwd"] {
+        assert!(p.check_fs_read(path.as_ref()).is_err(), "{path}");
+    }
+}
+#[cfg(unix)]
+#[test]
+fn denial_echoes_only_requested_path() {
+    let dir = std::env::temp_dir().join(format!("denyx-alias-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("hidden-location");
+    std::fs::write(&target, "fixture").unwrap();
+    std::os::unix::fs::symlink(&target, dir.join("alias")).unwrap();
+    let p = Policy::from_file(PolicyFile::from_toml_str("").unwrap(), dir.clone()).unwrap();
+    let err = p.check_fs_read("alias".as_ref()).unwrap_err().to_string();
+    let argv_err = p
+        .check_subprocess_argv_paths(&["cat".into(), "alias".into()])
+        .unwrap_err()
+        .to_string();
+    std::fs::remove_dir_all(dir).unwrap();
+    for msg in [err, argv_err] {
+        assert!(
+            msg.contains("alias") && !msg.contains("hidden-location"),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
+fn merged_call_caps_keep_the_stricter_value_and_unshared_keys() {
+    let caps = |entries: &str| {
+        PolicyFile::from_toml_str(&format!("[runtime.max_calls_per_capability]\n{entries}"))
+            .unwrap()
+    };
+    let base = caps("'fs.read'=2\n'fs.write'=8\n'env.read'=4");
+    let overlay = caps("'fs.read'=5\n'fs.write'=3\n'fs.delete'=1");
+    let merged = Policy::from_file(base.merge_with(overlay), std::env::temp_dir()).unwrap();
+    assert_eq!(
+        merged.max_calls_per_capability(),
+        &std::collections::BTreeMap::from([
+            ("fs.read".into(), 2),
+            ("fs.write".into(), 3),
+            ("env.read".into(), 4),
+            ("fs.delete".into(), 1)
+        ])
+    );
+}
+
+#[test]
+fn merged_total_call_caps_preserve_the_stricter_limit() {
+    let limited =
+        |n| PolicyFile::from_toml_str(&format!("[runtime]\nmax_total_calls={n}")).unwrap();
+    let empty = || PolicyFile::from_toml_str("").unwrap();
+    for (base, overlay) in [
+        (limited(3), limited(7)),
+        (limited(7), limited(3)),
+        (limited(3), empty()),
+        (empty(), limited(3)),
+    ] {
+        let merged = Policy::from_file(base.merge_with(overlay), std::env::temp_dir()).unwrap();
+        assert_eq!(merged.max_total_calls(), Some(3));
+    }
+}
+
+#[test]
+fn shorthand_tools_keep_declared_capabilities() {
+    let policy = build("[tools]\nList=['fs.read','env.read']");
+    assert_eq!(
+        policy.tool_routing("List").unwrap().capabilities,
+        ["fs.read", "env.read"]
+    );
+}
+
+#[test]
+fn strict_flow_survives_either_side_of_a_merge() {
+    for base in [false, true] {
+        for overlay in [false, true] {
+            let config = |flag| {
+                PolicyFile::from_toml_str(&format!(
+                    "[runtime]\nno_output_after_local_only_read={flag}"
+                ))
+                .unwrap()
+            };
+            let merged = Policy::from_file(
+                config(base).merge_with(config(overlay)),
+                std::env::temp_dir(),
+            )
+            .unwrap();
+            assert_eq!(merged.no_output_after_local_only_read(), base || overlay);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn explicit_landlock_startup_matches_auto_probe() {
+    let policy = build("[subprocess]\nsandbox='landlock'");
+    assert_eq!(
+        policy.guard_sandbox_available().is_ok(),
+        denyx_policy::landlock_available()
+    );
+}

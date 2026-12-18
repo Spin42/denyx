@@ -1,0 +1,22 @@
+{
+  "client_id": "00000000000000000000000000000000",
+  "client_version": "0.5.1",
+  "coverage": {
+    "scope": "denyx_tools_only",
+    "results": true,
+    "effects": true
+  },
+  "health": {
+    "pending": 0,
+    "rejected": 0,
+    "bytes": 0,
+    "max_bytes": 67108864,
+    "oldest_pending": null,
+    "last_delivery": null,
+    "last_policy_refresh": null,
+    "block": true,
+    "batch": 1
+  },
+  "stream_id": "11111111111111111111111111111111",
+  "producer_seq": 0
+}

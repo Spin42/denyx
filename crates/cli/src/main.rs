@@ -1,4 +1,4 @@
-//! `denyx` CLI. Two subcommands:
+//! `denyx` CLI. Legacy entry points include
 //!
 //! - `denyx run --policy <toml> <script.star>` — load a policy and a
 //!   Starlark script, run the script under capability-typed enforcement.
@@ -21,17 +21,26 @@ mod hook;
 mod hook_daemon;
 mod host_config;
 mod init;
+mod mcp_config;
+mod modules;
+mod release_check;
+mod team;
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::Write;
+#[cfg(feature = "runtime")]
+use std::io::{BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
+#[cfg(feature = "runtime")]
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
+use denyx_host::DenyxError;
+#[cfg(feature = "runtime")]
 use denyx_host::{
     AllowAllConfirm, AuditSink, ConfirmDecision, ConfirmHook, ConfirmRequest, DenyAllConfirm,
-    DenyxError, JsonlAuditSink, Runner, WasmRunner,
+    JsonlAuditSink, Runner, WasmRunner,
 };
 use denyx_policy::Policy;
 
@@ -45,7 +54,7 @@ use crate::init::Lang;
 #[command(
     name = "denyx",
     version,
-    about = "Run Starlark agent scripts under capability-typed policy"
+    about = "Observe tool requests and apply Denyx policy"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -54,10 +63,26 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Enroll, rotate or verify an operator-managed client.
+    #[command(subcommand)]
+    Team(team::Team),
     /// Run a Starlark script under a policy.
+    #[cfg(feature = "runtime")]
     Run(RunArgs),
-    /// Generate a starter policy file for a project language.
+    /// Start with --profile observe, or generate a legacy policy with --lang.
     Init(InitArgs),
+    /// Show active modules and Claude project hook coverage.
+    Status(modules::Status),
+    /// Enable or disable one module.
+    Feature(modules::FeatureArgs),
+    /// Switch mode while retaining policy, audit and reporting preferences.
+    Profile(modules::ProfileArgs),
+    /// Install a native project hook without changing tool permissions.
+    Connect(modules::Connection),
+    /// Remove the generated native project hook.
+    Disconnect(modules::Connection),
+    /// Summarize local events by session, capability and decision.
+    History(modules::Location),
     /// Inspect or validate a policy file.
     Policy(PolicyCli),
     /// Inspect or verify the audit log.
@@ -72,14 +97,9 @@ enum Command {
     /// project state). Single entry point for "is my Denyx setup
     /// right?". Defaults to the cwd; pass `--project-path <PATH>`.
     Doctor(doctor::DoctorArgs),
-    /// PreToolUse-shaped hook endpoint: reads one tool-call request
-    /// as JSON on stdin, checks it against the same policy `denyx
-    /// run` enforces, and exits 0 (allow, JSON decision on stdout)
-    /// or 2 (deny — for any reason, including internal errors).
-    /// Lets Claude Code / opencode delegate native tool-call
-    /// authorization to Denyx without routing through the Starlark
-    /// MCP surface. See `crates/cli/src/hook.rs` module docs for the
-    /// trade-offs (no cross-call IFC, shell composition refused).
+    /// Handle a PreToolUse request on stdin. With --config, return a
+    /// neutral response, request approval or refuse (exit 2). Without
+    /// --config, use the legacy allow/deny policy adapter.
     Hook(hook::HookArgs),
     /// Long-lived `denyx hook` backend: keeps a policy resident behind
     /// a Unix socket so `denyx hook --daemon-socket <path>` skips the
@@ -99,6 +119,12 @@ struct AuditCli {
 
 #[derive(Subcommand, Debug)]
 enum AuditCommand {
+    /// Deliver queued events for DENYX_AUDIT_SPOOL to DENYX_AUDIT_URL.
+    Replay {
+        /// Stay running and back off while the collector is unavailable.
+        #[arg(long)]
+        watch: bool,
+    },
     /// Walk a JSONL audit log and verify the SHA-256 chain. Each
     /// entry's `denyx_prev_hash` is checked against the SHA-256 of
     /// the previous line, and `denyx_seq` is checked for monotonic
@@ -106,6 +132,15 @@ enum AuditCommand {
     /// mismatch. Exits 0 if the chain is intact, non-zero
     /// otherwise.
     Verify(AuditTargetArgs),
+    /// Record the verified chain head in a new file on independently protected storage.
+    Checkpoint {
+        log: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        /// Require an earlier trusted checkpoint before advancing.
+        #[arg(long)]
+        previous: Option<PathBuf>,
+    },
 }
 
 #[derive(Parser, Debug)]
@@ -133,6 +168,9 @@ struct AuditTargetArgs {
     /// that already left the machine.
     #[arg(long)]
     min_seq: Option<u64>,
+    /// Verify the anchored prefix, allowing subsequent valid appends.
+    #[arg(long)]
+    checkpoint: Option<PathBuf>,
 }
 
 #[derive(Parser, Debug)]
@@ -143,11 +181,19 @@ struct PolicyCli {
 
 #[derive(Subcommand, Debug)]
 enum PolicyCommand {
+    /// Choose a validated local file or the DENYX_POLICY_URL provider.
+    Source(modules::Source),
     /// Parse a policy file, resolve inheritance, run all load-time
     /// safety checks (including the self-writable guard), and exit 0
     /// on success. Useful as a CI lint step. Non-zero exit + a
     /// human-readable error on failure.
-    Validate(PolicyTargetArgs),
+    Validate {
+        #[command(flatten)]
+        target: PolicyTargetArgs,
+        /// Reject contradictory grants and limits before centralized publication.
+        #[arg(long)]
+        release: bool,
+    },
     /// Print a human-readable summary of a policy: effective
     /// capabilities (derived from populated resource sections), all
     /// allow/deny rules, declared tools with routing hints, runtime
@@ -161,8 +207,12 @@ struct PolicyTargetArgs {
     policy: PathBuf,
 }
 
+#[cfg(feature = "runtime")]
 #[derive(Parser, Debug)]
 struct RunArgs {
+    /// Explicit modular configuration. Execution always requires enforcement.
+    #[arg(long,conflicts_with_all=["policy","audit_log","yes","no_wasm"])]
+    config: Option<PathBuf>,
     /// Path to the policy TOML file. If omitted, falls back to the
     /// built-in `secure-defaults` baseline (denies every effecting
     /// capability) and prints a banner explaining how to grant any.
@@ -212,7 +262,7 @@ struct HostConfigArgs {
     policy: PathBuf,
 
     /// Which host(s) to wire. Comma-separated list. Recognised values:
-    /// `claude` (Claude Code), `opencode`, `cursor`, `copilot`
+    /// `codex`, `hermes`, `claude` (Claude Code), `opencode`, `cursor`, `copilot`
     /// (VSCode + GitHub Copilot agent mode), `continue`, `cline`.
     /// Convenience aliases: `both` = `claude,opencode` (legacy);
     /// `all` = every supported host; `auto` = detect from environment
@@ -250,7 +300,7 @@ struct HostConfigArgs {
     #[arg(long, default_value = "./.denyx/audit.jsonl")]
     audit_log: PathBuf,
 
-    /// Team mode: bake `--policy-url <URL>` into the MCP entry instead
+    /// Team mode: set `DENYX_POLICY_URL` into the MCP entry instead
     /// of `--policy <path>`. The local `--policy` file is still required
     /// because the OS-sandbox stanza is derived from it; at runtime
     /// `denyx-mcp` fetches the URL and ignores the local file. Pair
@@ -258,8 +308,11 @@ struct HostConfigArgs {
     /// tool. See docs/11-denyx-for-teams.md.
     #[arg(long)]
     policy_url: Option<String>,
+    /// Permit removing existing remote endpoints omitted from this invocation.
+    #[arg(long, conflicts_with = "no_mcp")]
+    reset_team: bool,
 
-    /// Team mode: bake `--audit-url <URL>` into the MCP entry instead
+    /// Team mode: set `DENYX_AUDIT_URL` into the MCP entry instead
     /// of `--audit-log <path>`. Audit events POST to the URL with the
     /// same auth token. May be combined with `--policy-url` (full team
     /// mode) or used alone (centralised audit, local policy).
@@ -304,16 +357,9 @@ struct HostConfigArgs {
     #[arg(long)]
     no_mcp: bool,
 
-    /// When merging `.mcp.json` for Claude Code / Cursor (which
-    /// share the schema), refuse to write if any non-denyx
-    /// `mcpServers` entry is already present. The threat-model
-    /// claim that "the cloud orchestrator only sees
-    /// `delegate_to_local`" depends on denyx-local-mcp being the
-    /// sole configured MCP server; this flag enforces that
-    /// precondition at host-config time. Without it, an operator
-    /// can silently invalidate the claim by adding any other
-    /// server to the project. Has no effect on hosts that don't
-    /// use a shared `.mcp.json` (opencode, Continue).
+    /// When merging Claude Code, Cursor, Codex or Hermes profiles,
+    /// refuse other MCP servers in the target file. Other configuration
+    /// layers and the host's built-in tools remain outside this check.
     #[arg(long)]
     strict_mcp: bool,
 }
@@ -349,6 +395,8 @@ impl FromStr for HostList {
                     Host::Copilot,
                     Host::Continue,
                     Host::Cline,
+                    Host::Codex,
+                    Host::Hermes,
                 ],
                 was_auto: false,
             });
@@ -362,6 +410,8 @@ impl FromStr for HostList {
             let host = match part {
                 "claude" | "claude-code" | "claudecode" => Host::Claude,
                 "opencode" => Host::Opencode,
+                "codex" => Host::Codex,
+                "hermes" => Host::Hermes,
                 "cursor" => Host::Cursor,
                 "copilot" | "github-copilot" | "vscode-copilot" => Host::Copilot,
                 "continue" | "continue-dev" => Host::Continue,
@@ -374,7 +424,7 @@ impl FromStr for HostList {
                 other => {
                     return Err(format!(
                         "unknown host {other:?}; expected one or more of: \
-                         claude, opencode, cursor, copilot, continue, cline \
+                         claude, opencode, cursor, copilot, continue, cline, codex, hermes \
                          (or aliases: both, all, auto)"
                     ));
                 }
@@ -486,12 +536,21 @@ struct InitArgs {
     /// Project language. Determines the toolchain allowlist and
     /// project-layout read/write_allow defaults.
     #[arg(short, long)]
-    lang: Lang,
+    lang: Option<Lang>,
+    /// Initialize modules separately from policy.toml. Defaults to observe.
+    #[arg(long,conflicts_with_all=["lang","force","permissive"])]
+    profile: Option<modules::Profile>,
+    /// Load from DENYX_POLICY_URL and refuse local fallback.
+    #[arg(long, conflicts_with_all=["lang","policy"])]
+    remote_policy: bool,
+    /// Existing policy file relative to the operator file. Requires advisor, protect or strict.
+    #[arg(long, conflicts_with = "lang")]
+    policy: Option<PathBuf>,
 
-    /// Output path. Defaults to `denyx.toml` in the current directory.
-    /// Use `-` to write to stdout instead.
-    #[arg(short, long, default_value = "denyx.toml")]
-    output: String,
+    /// Operator file (default denyx.config.toml). With --lang the default
+    /// is denyx.toml and - writes the starter policy to stdout.
+    #[arg(short, long)]
+    output: Option<String>,
 
     /// Overwrite an existing file at `--output`. Refused by default
     /// to protect a pre-existing policy.
@@ -540,17 +599,68 @@ enum CliError {
     Other(String),
 }
 
+impl From<anyhow::Error> for CliError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Other(format!("{error:#}"))
+    }
+}
 fn dispatch() -> Result<(), CliError> {
     let cli = Cli::parse();
+    if !matches!(cli.command, Command::Team(_)) {
+        if let Err(err) = denyx_host::team::initialize() {
+            if matches!(cli.command, Command::Hook(_)) {
+                eprintln!("denyx hook enrollment error: {err}");
+                std::process::exit(2);
+            }
+            return Err(err.into());
+        }
+    }
+    if denyx_host::team::identity().is_some_and(|id| id.managed) {
+        let reason = "managed enrollment requires denyx-mcp --managed";
+        match &cli.command {
+            Command::Hook(_) => {
+                eprintln!("{reason}");
+                std::process::exit(2);
+            }
+            Command::HookDaemon(_) => return Err(CliError::Other(reason.into())),
+            #[cfg(feature = "runtime")]
+            Command::Run(_) => return Err(CliError::Other(reason.into())),
+            _ => {}
+        }
+    }
     match cli.command {
+        Command::Team(action) => Ok(team::run(action)?),
+        #[cfg(feature = "runtime")]
         Command::Run(args) => run(args),
         Command::Init(args) => init_cmd(args),
+        Command::Status(a) => Ok(modules::status(a)?),
+        Command::Feature(a) => Ok(modules::feature(a)?),
+        Command::Profile(a) => Ok(modules::profile(a)?),
+        Command::Connect(a) => Ok(modules::connect(a, true)?),
+        Command::Disconnect(a) => Ok(modules::connect(a, false)?),
+        Command::History(a) => Ok(modules::history(a)?),
         Command::Policy(p) => match p.command {
-            PolicyCommand::Validate(a) => policy_validate(a),
+            PolicyCommand::Source(args) => Ok(modules::source(args)?),
+            PolicyCommand::Validate { target, release } => policy_validate(target, release),
             PolicyCommand::Show(a) => policy_show(a),
         },
         Command::Audit(a) => match a.command {
+            AuditCommand::Replay { watch } => Ok(denyx_host::delivery::replay(watch)?),
             AuditCommand::Verify(args) => audit_verify(args),
+            AuditCommand::Checkpoint {
+                log,
+                output,
+                previous,
+            } => {
+                let anchor = previous
+                    .as_deref()
+                    .map(denyx_host::audit::Checkpoint::load)
+                    .transpose()?;
+                let seq = denyx_host::audit::write_checkpoint(&log, &output, anchor.as_ref())
+                    .map_err(|e| CliError::Other(e.to_string()))?;
+                println!("Recorded sequence {seq} in {}", output.display());
+                Ok(())
+            }
         },
         Command::HostConfig(args) => host_config_cmd(args),
         Command::Doctor(args) => {
@@ -590,10 +700,20 @@ fn host_config_cmd(args: HostConfigArgs) -> Result<(), CliError> {
     };
     let existing_mode = args.existing.as_existing();
 
+    for endpoint in host_config::control_env(&opts).values() {
+        if args.platform != PlatformArg::Native {
+            return Err(CliError::Other(
+                "configure remote endpoints inside the guest".into(),
+            ));
+        }
+        // The MCP process checks again with its own authentication state.
+        denyx_host::audit::validate_control_endpoint(endpoint, false)
+            .map_err(|e| CliError::Other(e.to_string()))?;
+    }
     if opts.policy_url.is_some() {
         eprintln!(
             "denyx host-config: team mode — generated MCP entry uses \
-             --policy-url; local --policy {:?} is only used to derive \
+             DENYX_POLICY_URL. Local --policy {:?} is only used to derive \
              the OS-sandbox stanza (re-run after policy edits to refresh).",
             args.policy
         );
@@ -605,7 +725,7 @@ fn host_config_cmd(args: HostConfigArgs) -> Result<(), CliError> {
     if opts.audit_url.is_some() {
         eprintln!(
             "denyx host-config: team mode — generated MCP entry uses \
-             --audit-url; the local audit log under .denyx/ will not be \
+             DENYX_AUDIT_URL. The local audit log under .denyx/ will not be \
              written (events POST to the URL instead)."
         );
     }
@@ -637,14 +757,33 @@ fn host_config_cmd(args: HostConfigArgs) -> Result<(), CliError> {
     };
 
     if args.dry_run {
+        for host in &hosts {
+            if matches!(host, Host::Codex | Host::Hermes) && !args.no_mcp {
+                mcp_config::generate(*host, &args.output_dir, &opts, existing_mode, true)
+                    .map_err(|e| CliError::Other(format!("{e:#}")))?;
+            }
+        }
         emit_dry_run(&policy, &opts, existing_mode, args.no_mcp, &hosts);
         return Ok(());
     }
 
+    if !args.no_mcp && !args.reset_team {
+        for host in &hosts {
+            mcp_config::check_team_routes(*host, &args.output_dir, &opts)?;
+        }
+    }
     write_audit_dir(&args.output_dir)?;
 
     for host in &hosts {
         match host {
+            Host::Codex | Host::Hermes => {
+                if !args.no_mcp {
+                    mcp_config::generate(*host, &args.output_dir, &opts, existing_mode, false)
+                        .map_err(|e| CliError::Other(format!("{e:#}")))?;
+                } else {
+                    eprintln!("MCP configuration skipped. No built-in lockdown for this host.");
+                }
+            }
             Host::Claude => {
                 write_claude(&args.output_dir, &policy, &opts, existing_mode, args.no_mcp)?
             }
@@ -724,11 +863,19 @@ fn detect_hosts(cwd: &Path) -> Vec<Host> {
         detected.insert(Host::Continue);
     }
 
+    if cwd.join(".codex/config.toml").exists() {
+        detected.insert(Host::Codex);
+    }
+    if cwd.join(".hermes/config.yaml").exists() {
+        detected.insert(Host::Hermes);
+    }
     detected.into_iter().collect()
 }
 
 fn host_label(h: &Host) -> &'static str {
     match h {
+        Host::Codex => "codex",
+        Host::Hermes => "hermes",
         Host::Claude => "claude",
         Host::Opencode => "opencode",
         Host::Cursor => "cursor",
@@ -809,7 +956,13 @@ fn write_opencode(
     if no_mcp {
         // Drop the mcp.denyx entry; keep the tools and permission blocks.
         if let Some(obj) = value.as_object_mut() {
-            obj.remove("mcp");
+            if let Some(previous) =
+                read_json_if_exists(&path)?.and_then(|doc| doc.get("mcp").cloned())
+            {
+                obj.insert("mcp".into(), previous);
+            } else {
+                obj.remove("mcp");
+            }
         }
     }
     let final_value = match (existing, read_json_if_exists(&path)?) {
@@ -900,13 +1053,23 @@ fn write_continue(
     let mut value = host_config::continue_config(policy, opts);
     if no_mcp {
         if let Some(obj) = value.as_object_mut() {
-            obj.remove("mcpServers");
+            if let Some(previous) =
+                read_json_if_exists(&path)?.and_then(|doc| doc.get("mcpServers").cloned())
+            {
+                obj.insert("mcpServers".into(), previous);
+            } else {
+                obj.remove("mcpServers");
+            }
         }
     }
     let final_value = match (existing, read_json_if_exists(&path)?) {
         (Existing::Replace, _) | (_, None) => value,
         (Existing::Merge, Some(existing_val)) => {
-            host_config::merge_continue_config(existing_val, value)
+            if no_mcp {
+                existing_val
+            } else {
+                host_config::merge_continue_config(existing_val, value)
+            }
         }
     };
     write_json(&path, &final_value)?;
@@ -941,6 +1104,7 @@ fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), CliError> {
 fn emit_dry_run(policy: &Policy, opts: &Opts, _existing: Existing, no_mcp: bool, hosts: &[Host]) {
     for host in hosts {
         match host {
+            Host::Codex | Host::Hermes => (),
             Host::Claude => {
                 if !no_mcp {
                     println!("// .mcp.json");
@@ -1007,7 +1171,12 @@ fn emit_dry_run(policy: &Policy, opts: &Opts, _existing: Existing, no_mcp: bool,
 }
 
 fn audit_verify(args: AuditTargetArgs) -> Result<(), CliError> {
-    let report = denyx_host::verify_chain(&args.log).map_err(CliError::Io)?;
+    let report = if let Some(path) = args.checkpoint {
+        let checkpoint = denyx_host::audit::Checkpoint::load(&path)?;
+        denyx_host::audit::verify_checkpoint(&args.log, &checkpoint)?
+    } else {
+        denyx_host::verify_chain(&args.log)?
+    };
     if report.ok() {
         if let Some(min_seq) = args.min_seq {
             if report.last_seq < min_seq {
@@ -1047,9 +1216,15 @@ fn audit_verify(args: AuditTargetArgs) -> Result<(), CliError> {
     )))
 }
 
-fn policy_validate(args: PolicyTargetArgs) -> Result<(), CliError> {
+fn policy_validate(args: PolicyTargetArgs, release: bool) -> Result<(), CliError> {
     let policy = Policy::load(&args.policy)
         .map_err(|e| CliError::Other(format!("validation failed: {e:#}")))?;
+    if release {
+        if let Err(message) = release_check::check(&policy) {
+            println!("DENYX_FIELD {message}");
+            return Err(CliError::Other(message));
+        }
+    }
     let n = policy.effective_functions().len();
     println!(
         "OK: {} parses, resolves, passes self-writable guard. {n} capability(ies) enabled.",
@@ -1179,13 +1354,28 @@ fn print_section_list(label: &str, items: &[String]) {
 }
 
 fn init_cmd(args: InitArgs) -> Result<(), CliError> {
-    let body = init::generate(args.lang, args.permissive);
-    if args.output == "-" {
+    let Some(lang) = args.lang else {
+        if args.permissive || args.force || args.output.as_deref() == Some("-") {
+            return Err(CliError::Other(
+                "--permissive, --force and stdout output require --lang".into(),
+            ));
+        }
+        let path = Path::new(args.output.as_deref().unwrap_or("denyx.config.toml"));
+        return Ok(modules::init(
+            args.profile.unwrap_or(modules::Profile::Observe),
+            path,
+            args.policy,
+            args.remote_policy,
+        )?);
+    };
+    let output = args.output.unwrap_or_else(|| "denyx.toml".into());
+    let body = init::generate(lang, args.permissive);
+    if output == "-" {
         let mut stdout = std::io::stdout().lock();
         stdout.write_all(body.as_bytes())?;
         return Ok(());
     }
-    let path = PathBuf::from(&args.output);
+    let path = PathBuf::from(&output);
     if path.exists() && !args.force {
         return Err(CliError::Other(format!(
             "{path:?} already exists; pass --force to overwrite"
@@ -1200,7 +1390,7 @@ fn init_cmd(args: InitArgs) -> Result<(), CliError> {
     eprintln!(
         "denyx: wrote {path} ({lang}, {mode_label}). Review the file, then run with --policy {path}.",
         path = path.display(),
-        lang = args.lang.name(),
+        lang = lang.name(),
     );
     if !args.permissive {
         eprintln!(
@@ -1211,17 +1401,28 @@ fn init_cmd(args: InitArgs) -> Result<(), CliError> {
     Ok(())
 }
 
+#[cfg(feature = "runtime")]
 fn run(args: RunArgs) -> Result<(), CliError> {
-    let policy = match args.policy.as_deref() {
-        Some(path) => Policy::load(path)
-            .map_err(|e| CliError::Other(format!("load policy {path:?}: {e:#}")))?,
-        None => {
-            print_no_policy_banner();
-            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            Policy::secure_defaults_at(cwd)
-                .map_err(|e| CliError::Other(format!("load secure-defaults baseline: {e}")))?
+    let setup = args
+        .config
+        .as_deref()
+        .map(modules::Setup::load)
+        .transpose()?;
+    let policy = if let Some(setup) = &setup {
+        setup.execution_policy()?.clone()
+    } else {
+        match args.policy.as_deref() {
+            Some(path) => Policy::load(path)
+                .map_err(|e| CliError::Other(format!("load policy {path:?}: {e:#}")))?,
+            None => {
+                print_no_policy_banner();
+                let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                Policy::secure_defaults_at(cwd)
+                    .map_err(|e| CliError::Other(format!("load secure-defaults baseline: {e}")))?
+            }
         }
     };
+    denyx_host::team::guard(&policy)?;
     let script = std::fs::read_to_string(&args.script)?;
     let task_id = args.task_id.unwrap_or_else(|| {
         args.script
@@ -1231,22 +1432,40 @@ fn run(args: RunArgs) -> Result<(), CliError> {
             .to_string()
     });
 
-    let audit: Arc<dyn AuditSink> = match &args.audit_log {
-        Some(path) => {
-            // Refuse to start if the audit log path is reachable to
-            // the agent — write/delete would let it fabricate or
-            // erase history; read would let it compute valid
-            // hash-chain prev_hash values for forged appends. The
-            // self-writable guard's audit-log sibling.
-            let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-            policy.guard_audit_log(&canon).map_err(|e| {
-                CliError::Other(format!("audit-log path is reachable to the agent: {e}"))
-            })?;
-            Arc::new(JsonlAuditSink::file(path)?)
+    let audit: Arc<dyn AuditSink> = if let Some(setup) = &setup {
+        setup.revision.acknowledge()?;
+        setup.sink()?
+    } else {
+        match &args.audit_log {
+            Some(path) => {
+                // Refuse to start if the audit log path is reachable to
+                // the agent — write/delete would let it fabricate or
+                // erase history; read would let it compute valid
+                // hash-chain prev_hash values for forged appends. The
+                // self-writable guard's audit-log sibling.
+                let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+                policy.guard_audit_log(&canon).map_err(|e| {
+                    CliError::Other(format!("audit-log path is reachable to the agent: {e}"))
+                })?;
+                Arc::new(JsonlAuditSink::file(path)?)
+            }
+            None => Arc::new(JsonlAuditSink::stderr()),
         }
-        None => Arc::new(JsonlAuditSink::stderr()),
     };
-    let confirm: Arc<dyn ConfirmHook> = if args.yes {
+    let audit = if setup.is_none() {
+        denyx_host::provider::Revision::from_path(&policy, args.policy.as_deref())?.wrap(audit)
+    } else {
+        audit
+    };
+    if setup.is_some() && denyx_host::delivery::blocking()? {
+        audit.try_emit(denyx_host::AuditEvent::tool(&task_id, "denyx_run", None))?;
+    }
+    let confirm: Arc<dyn ConfirmHook> = if setup
+        .as_ref()
+        .is_some_and(|s| !s.enabled(modules::Feature::Approval))
+    {
+        Arc::new(DenyAllConfirm)
+    } else if args.yes {
         Arc::new(AllowAllConfirm)
     } else if std::io::stderr().is_terminal() && std::io::stdin().is_terminal() {
         Arc::new(TtyConfirm)
@@ -1278,6 +1497,7 @@ fn run(args: RunArgs) -> Result<(), CliError> {
 
 /// Loud-and-safe banner shown when `denyx run` fires without `--policy`.
 /// Stderr only so it doesn't pollute structured stdout output.
+#[cfg(feature = "runtime")]
 fn print_no_policy_banner() {
     eprintln!("denyx: no --policy provided; using built-in `secure-defaults` baseline.");
     eprintln!("       This baseline DENIES every fs / net / subprocess / env capability.");
@@ -1289,7 +1509,9 @@ fn print_no_policy_banner() {
     eprintln!("       Then run with `--policy denyx.toml`. See examples/policies/ for templates.");
 }
 
+#[cfg(feature = "runtime")]
 struct TtyConfirm;
+#[cfg(feature = "runtime")]
 impl ConfirmHook for TtyConfirm {
     fn confirm(&self, request: &ConfirmRequest) -> ConfirmDecision {
         let mut stderr = std::io::stderr();

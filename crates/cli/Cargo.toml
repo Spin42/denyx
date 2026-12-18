@@ -6,7 +6,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
-rust-version.workspace = true
+rust-version = "1.82"
 description = "Denyx CLI: run a policy-gated Starlark script with default-deny capability enforcement."
 readme = "README.md"
 keywords = ["security", "ai-agent", "policy", "starlark", "cli"]
@@ -16,15 +16,27 @@ categories = ["command-line-utilities", "development-tools"]
 name = "denyx"
 path = "src/main.rs"
 
+# This integration suite builds the full MCP server.
+[[test]]
+name = "setup_flow"
+required-features = ["runtime"]
+
+[features]
+default = ["runtime"]
+runtime = ["denyx-host/runtime"]
+
 [dependencies]
+toml.workspace = true
+tempfile = "3"
 denyx-policy.workspace = true
 denyx-host.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 clap.workspace = true
 serde_json.workspace = true
-chrono.workspace = true
+toml_edit = "0.22"
+yaml_serde = "0.10.7"
 
 [dev-dependencies]
-serde_json.workspace = true
 sha2.workspace = true
+serde_json.workspace = true

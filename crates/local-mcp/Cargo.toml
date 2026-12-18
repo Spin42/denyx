@@ -20,7 +20,7 @@ path = "src/main.rs"
 path = "src/lib.rs"
 
 [dependencies]
-denyx-host.workspace = true
+denyx-host = { workspace = true, features = ["runtime"] }
 anyhow.workspace = true
 clap = { workspace = true, features = ["env"] }
 serde.workspace = true

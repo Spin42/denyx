@@ -1,0 +1,34 @@
+{
+  "allowManagedHooksOnly": true,
+  "allowManagedPermissionRulesOnly": true,
+  "allowManagedMcpServersOnly": true,
+  "allowedMcpServers": [
+    { "serverCommand": ["/usr/local/bin/denyx", "team", "connect"] }
+  ],
+  "strictKnownMarketplaces": [],
+  "disableSideloadFlags": true,
+  "disableCommandPluginSources": true,
+  "strictPluginOnlyCustomization": ["skills", "agents", "hooks", "mcp"],
+  "env": { "ENABLE_TOOL_SEARCH": "false" },
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "disableBypassPermissionsMode": "disable",
+    "allow": ["mcp__denyx__denyx_run"],
+    "deny": ["Bash", "PowerShell", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep", "WebFetch", "WebSearch", "Agent"]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/denyx team claude-gate",
+            "timeout": 5,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}

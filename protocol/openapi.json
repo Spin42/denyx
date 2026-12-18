@@ -1,0 +1,308 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Denyx enrolled producer protocol",
+    "version": "2.1.0"
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "paths": {
+    "/client": {
+      "get": {
+        "summary": "Get enrolled producer identity",
+        "parameters": [
+          {
+            "name": "Denyx-Protocol",
+            "in": "header",
+            "schema": {
+              "const": "2.1"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Denyx-Protocol": {
+                "schema": {
+                  "const": "2.1"
+                },
+                "required": true
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./identity.schema.json"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. See server-protocol.md for retry rules."
+          }
+        }
+      }
+    },
+    "/policy": {
+      "get": {
+        "summary": "Fetch the active TOML policy",
+        "parameters": [
+          {
+            "name": "Denyx-Protocol",
+            "in": "header",
+            "schema": {
+              "const": "2.1"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Denyx-Protocol": {
+                "schema": {
+                  "const": "2.1"
+                },
+                "required": true
+              },
+              "Denyx-Version": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "required": true
+              },
+              "Denyx-Expires": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "required": false
+              },
+              "Denyx-Signature": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "required": false
+              }
+            },
+            "content": {
+              "application/toml": {
+                "schema": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Fleet approval and assignment to the active signed release are required. Scope mismatches are also forbidden."
+          },
+          "default": {
+            "description": "Request failed. See server-protocol.md for retry rules."
+          }
+        }
+      }
+    },
+    "/ack": {
+      "post": {
+        "summary": "Report an accepted policy",
+        "description": "Managed receipts must report verification of the active remote release with matching signed expiry.",
+        "parameters": [
+          {
+            "name": "Denyx-Protocol",
+            "in": "header",
+            "schema": {
+              "const": "2.1"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success",
+            "headers": {
+              "Denyx-Protocol": {
+                "schema": {
+                  "const": "2.1"
+                },
+                "required": true
+              }
+            }
+          },
+          "403": {
+            "description": "Fleet approval and assignment to the active signed release are required. Scope mismatches are also forbidden."
+          },
+          "409": {
+            "description": "Unknown policy or conflicting managed receipt. The previous receipt is unchanged."
+          },
+          "default": {
+            "description": "Request failed. See server-protocol.md for retry rules."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./ack.schema.json"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/audit": {
+      "post": {
+        "summary": "Submit an event",
+        "parameters": [
+          {
+            "name": "Denyx-Protocol",
+            "in": "header",
+            "schema": {
+              "const": "2.1"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success",
+            "headers": {
+              "Denyx-Protocol": {
+                "schema": {
+                  "const": "2.1"
+                },
+                "required": true
+              }
+            }
+          },
+          "403": {
+            "description": "Fleet approval and assignment to the active signed release are required. Scope mismatches are also forbidden."
+          },
+          "default": {
+            "description": "Request failed. See server-protocol.md for retry rules."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./event.schema.json"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/audit/batch": {
+      "post": {
+        "summary": "Submit an atomic batch",
+        "parameters": [
+          {
+            "name": "Denyx-Protocol",
+            "in": "header",
+            "schema": {
+              "const": "2.1"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success",
+            "headers": {
+              "Denyx-Protocol": {
+                "schema": {
+                  "const": "2.1"
+                },
+                "required": true
+              }
+            }
+          },
+          "403": {
+            "description": "Fleet approval and assignment to the active signed release are required. Scope mismatches are also forbidden."
+          },
+          "default": {
+            "description": "Request failed. See server-protocol.md for retry rules."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "./event.schema.json"
+                },
+                "minItems": 1,
+                "maxItems": 100
+              }
+            }
+          }
+        }
+      }
+    },
+    "/heartbeat": {
+      "post": {
+        "summary": "Report client health and optional service checkpoint",
+        "parameters": [
+          {
+            "name": "Denyx-Protocol",
+            "in": "header",
+            "schema": {
+              "const": "2.1"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success",
+            "headers": {
+              "Denyx-Protocol": {
+                "schema": {
+                  "const": "2.1"
+                },
+                "required": true
+              }
+            }
+          },
+          "403": {
+            "description": "Fleet approval and assignment to the active signed release are required. Scope mismatches are also forbidden."
+          },
+          "default": {
+            "description": "Request failed. See server-protocol.md for retry rules."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./heartbeat.schema.json"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

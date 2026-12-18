@@ -144,10 +144,7 @@ fn banner_warns_when_neither_audit_log_nor_url_set() {
 }
 
 #[test]
-fn banner_url_takes_precedence_over_file_when_both_set() {
-    // CLI sets --audit-log, env sets DENYX_AUDIT_URL. The code's
-    // documented precedence is URL > file > stderr default. Banner
-    // should reflect the chosen sink.
+fn banner_reports_both_destinations() {
     let dir = std::env::temp_dir().join(format!("denyx_banner_prec_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let log_path = dir.join("audit.jsonl");
@@ -163,11 +160,11 @@ fn banner_url_takes_precedence_over_file_when_both_set() {
 
     assert!(
         stderr.contains("audit -> POST"),
-        "URL must win over --audit-log; got stderr:\n{stderr}"
+        "URL missing; got stderr:\n{stderr}"
     );
     assert!(
-        !stderr.contains("audit -> file"),
-        "should not also announce the file sink when URL wins; got stderr:\n{stderr}"
+        stderr.contains("audit -> file"),
+        "missing local destination; got stderr:\n{stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

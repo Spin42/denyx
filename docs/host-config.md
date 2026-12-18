@@ -2,6 +2,9 @@
 
 > ← [Back to docs README](README.md)
 
+For administrator-controlled headless runs, use the [managed launcher](managed-clients.md).
+Project files are editable by the user.
+
 `denyx host-config` translates a single `denyx.toml` into the right
 config files for every supported coding-agent host: MCP server entry,
 built-in-tool deny list, optional OS-sandbox stanza, audit-dir setup
@@ -44,8 +47,9 @@ denyx host-config --policy ./denyx.toml --existing replace
 | `--lima-vm <NAME>` | `denyx` | Lima VM name. Only consulted when `--platform lima`. |
 | `--wsl-distro <NAME>` | *(none)* | WSL2 distro name. **Required** when `--platform wsl`. |
 | `--audit-log <PATH>` | `./.denyx/audit.jsonl` | Where `denyx-mcp` writes the audit log. For `--platform lima`/`wsl`, pass an absolute path the VM/distro can write to. |
-| `--policy-url <URL>` | *(none)* | **Team mode.** Bake `--policy-url <URL>` into the MCP entry instead of `--policy <path>`. The local `--policy` file is still required (the OS-sandbox stanza is derived from it); at runtime `denyx-mcp` fetches the URL and ignores the local file. Pair with `DENYX_AUTH_TOKEN` distributed via your secrets tool. See [11-denyx-for-teams.md](11-denyx-for-teams.md). |
-| `--audit-url <URL>` | *(none)* | **Team mode.** Bake `--audit-url <URL>` into the MCP entry instead of `--audit-log <path>`. Audit events POST with the same auth token. May be combined with `--policy-url` (full team mode) or used alone (centralised audit, local policy). |
+| `--policy-url <URL>` | *(none)* | **Team mode.** Set `DENYX_POLICY_URL` in the MCP entry instead of `--policy <path>`. The local `--policy` file is still required (the OS-sandbox stanza is derived from it); at runtime `denyx-mcp` fetches the URL and ignores the local file. Pair with `DENYX_AUTH_TOKEN` distributed via your secrets tool. See [11-denyx-for-teams.md](11-denyx-for-teams.md). |
+| `--reset-team` | off | Allow regeneration to remove previously configured Denyx endpoint URLs omitted from this command. |
+| `--audit-url <URL>` | *(none)* | **Team mode.** Set `DENYX_AUDIT_URL` in the MCP entry instead of `--audit-log <path>`. Audit events POST with the same auth token. May be combined with `--policy-url` (full team mode) or used alone (centralised audit, local policy). |
 | `--sandbox <MODE>` | `auto` | OS-level sandbox emission. See [sandbox modes](#sandbox-modes). Values: `auto`, `required`, `off`. |
 | `--windows` | *off* | Add `PowerShell` to the Claude Code deny list. Set on Windows hosts; harmless elsewhere. |
 | `--existing <MODE>` | `merge` | How to handle existing config files. See [merge vs replace](#merge-vs-replace). Values: `merge`, `replace`. |
@@ -60,6 +64,8 @@ denyx host-config --policy ./denyx.toml --existing replace
 |---|---|---|
 | `claude` | Claude Code (CLI + IDE) | `./.claude/settings.json`, `./.mcp.json` |
 | `opencode` | sst's opencode | `./opencode.json` |
+| `codex` | Codex | `./.codex/config.toml` |
+| `hermes` | Hermes Agent | `./.hermes/config.yaml` |
 | `cursor` | Cursor IDE | `./.cursor/mcp.json` |
 | `copilot` | VSCode + GitHub Copilot agent mode | `./.vscode/settings.json` |
 | `continue` | VSCode + Continue | `./.continue/config.json` |
@@ -73,6 +79,34 @@ Convenience aliases:
 - `both` — legacy alias for `claude,opencode`. Predates the multi-host
   expansion; preserved for compatibility.
 
+### Codex and Hermes
+
+```sh
+denyx host-config --policy ./denyx.toml --host codex,hermes --strict-mcp
+codex mcp get denyx --json
+HERMES_HOME="$PWD/.hermes" hermes mcp test denyx
+```
+
+[Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+uses a project configuration in trusted projects. The generated entry
+sets `required = true`. Check the effective configuration in the
+intended workspace. [Hermes MCP](https://hermesagent.com/docs/user-guide/features/mcp)
+uses a dedicated home here. Keep `HERMES_HOME` set when starting
+Hermes and protect the whole directory, including credentials and
+session state. Exclude it from version control.
+
+Native profiles use absolute policy and audit paths. In merge mode,
+`--strict-mcp` refuses other servers in the target file. This check
+cannot see servers from other configuration layers. `--dry-run` shows
+the new entry alone. `--no-mcp` skips these profiles. YAML merge
+reserializes the document and drops comments. Use `--existing replace`
+only if you intend to discard other settings.
+
+Team endpoint flags on `host-config` populate the MCP environment.
+For Lima and WSL configure endpoints inside the guest. Keep tokens out
+of generated files. [Team setup](11-denyx-for-teams.md) describes the
+transport and precedence rules.
+
 ### Auto-detection rules
 
 `--host auto` reads, in order:
@@ -82,7 +116,8 @@ Convenience aliases:
 - Env: `CLAUDECODE` / `CLAUDE_CODE_ENTRYPOINT` → Claude Code
 - Env: `OPENCODE` → opencode
 - File in cwd: `.mcp.json` / `opencode.json` / `.cursor/mcp.json` /
-  `.vscode/settings.json` / `.continue/config.json` → corresponding host
+  `.vscode/settings.json` / `.continue/config.json` / `.codex/config.toml` /
+  `.hermes/config.yaml` → corresponding host
 
 If detection finds nothing, `host-config` falls back to
 `claude,opencode` with a stderr warning. Pass `--host` explicitly to
@@ -97,6 +132,8 @@ What `host-config` writes for each host (see
 |---|---|---|---|---|
 | `claude` | `mcpServers.denyx` in `.mcp.json` | `permissions.deny` array in `.claude/settings.json` | Yes (Claude Code v2 stanza) | **Strong** — deny precedence + `disableBypassPermissionsMode` |
 | `opencode` | `mcp.denyx` in `opencode.json` | `tools` block + `permission: "*": "deny" + "denyx*": "allow"` | — | **Strong** — whitelist semantics |
+| `codex` | `mcp_servers.denyx` | unchanged | — | **Partial** |
+| `hermes` | `mcp_servers.denyx` | unchanged | — | **Partial** |
 | `cursor` | `mcpServers.denyx` in `.cursor/mcp.json` | UI toggles only | — | **Partial** — additive gate |
 | `copilot` | `chat.mcp.servers.denyx` in `.vscode/settings.json` | per-call user approval | — | **Partial** — additive gate |
 | `continue` | `mcpServers[]` entry in `.continue/config.json` | `tools: []` empty allowlist | — | **Strong** — whitelist semantics |
@@ -228,6 +265,13 @@ which you distribute through `direnv` / your secrets tool. The wire
 spec the server has to implement is documented at
 [server-protocol.md](server-protocol.md). The full team-deployment
 narrative is at [11-denyx-for-teams.md](11-denyx-for-teams.md).
+
+Regeneration checks existing Denyx endpoint keys before writing. Repeat
+both URLs if both are configured. To switch to a local destination, review
+the generated arguments and use `--reset-team` explicitly. This check also
+applies to `--existing replace`. Replacement can still overwrite unrelated
+settings. The preflight does not certify custom launchers or inherited
+environment variables.
 
 ## Lockdown-only mode (`--no-mcp`)
 

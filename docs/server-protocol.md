@@ -1,854 +1,245 @@
-# Denyx server protocol v1
+# Denyx server protocol 2.1
 
-> ← [Back to docs README](README.md)
+The [team guide](11-denyx-for-teams.md) covers deployment. The
+Elixir denyx-server service serves one policy
+stream and one event store per database. Alternative servers can use a
+different URL for each project or map authenticated principals to projects.
 
-This document specifies the HTTP protocol that a **Denyx
-policy + audit server** must implement so a Denyx client (the
-`denyx-mcp` server, the `denyx` CLI, or any embedder of
-`denyx-host`) can fetch a policy at startup and POST audit events
-on every effecting capability call.
+## Compatibility
 
-The protocol is deliberately small. There are exactly **two
-endpoints** — one for policy fetch, one for audit POST — both over
-plain HTTP with optional bearer auth. There is no SDK, no gRPC, no
-WebSocket. The simplicity is the point: anyone can stand up a
-conforming server in an afternoon, in any language, and the same
-deployment can serve hand-rolled, SaaS, and on-prem use cases.
+The [OpenAPI document](../protocol/openapi.json) describes the HTTPS
+producer interface for a separate management service. Denyx has no
+dependency on a dashboard. Publishing, signing, search and operator
+authentication remain service concerns. The reference database and
+administrative CLI are examples, outside the producer contract.
+The private management API has its own version and
+authentication. Keep operator credentials off workstations.
 
-## Status & versioning
+| Producer | Service | Behavior |
+|---|---|---|
+| v1 | 2.1 | Events missing IDs or kinds are refused. Upgrade collectors first. |
+| 2.0 without a version header | 2.1 | The Elixir service requires the 2.1 header and returns 406. |
+| 2.1 using endpoint variables | 2.0 or no response version | GET and single POST can work if the service accepts additional fields. Keep batching disabled. |
+| 2.1 enrolled | 2.1 | Requires the response version on every successful operation. |
+| Unknown explicit version | Reference service | HTTP 406. Clients reject an incompatible success response. |
 
-This is **v1** of the server protocol. Versioning rules:
+Clients send `Denyx-Protocol: 2.1`. The reference service returns
+that header on responses. Enrollment requires an exact match and
+`GET /client` returning the [identity](../protocol/identity.schema.json).
+A minor revision may add optional fields. Ignore unknown fields and
+preserve unfamiliar labels for display. A change to required semantics
+requires a new major protocol. Negotiate support before switching.
 
-- **MAJOR (v1 → v2)** when an incompatible change to the wire
-  format ships (a new required header, a renamed audit-event
-  field, a different auth scheme).
-- **MINOR (v1.0 → v1.1)** when a backwards-compatible extension
-  ships (a new optional header, a new optional audit-event field).
-- The server protocol is versioned **independently** of the Denyx
-  implementation crates and the [agent-policy spec](agent-policy-spec.md).
+**Never deduplicate by task and step.** Old MCP counters reset on restart.
+Hook sessions reuse step 1. Tool request and result records share step 0.
+A collector implementing the former v1 recommendation can lose records.
 
-The current Denyx client implementation (`denyx-mcp` 0.1) speaks
-**v1** of this protocol.
+## Transport and identity
 
-## What you're building
+Clients send a GET or POST to the exact configured URL, with no redirects.
+Use HTTPS with a certificate trusted by the client. Embedded URL credentials
+are rejected. HTTP is accepted only for an unauthenticated literal loopback
+address. Keep secrets out of URLs and diagnostics.
 
-A Denyx server has two responsibilities:
+When configured, the same `Authorization: Bearer <DENYX_AUTH_TOKEN>`
+goes to both services. Trust both endpoints with that token. Associate
+each event with the authenticated producer at ingest. A bearer token
+identifies its holder. It cannot attest to the client binary, policy
+execution or completeness of the records. The reference service returns
+401 for an unknown or revoked token.
 
-1. **Serve a policy file** (the same TOML schema documented in
-   [agent-policy-spec.md](agent-policy-spec.md)) on demand to
-   authenticated clients.
-2. **Receive audit events** describing every gate decision the
-   client made, and persist them somewhere durable.
+## Policy fetch
 
-Anything else — a UI, a policy editor, drift detection, anomaly
-alerts, role-based-access-control over who can edit policies, an
-approval broker — is **out of scope** for this protocol. A
-conforming server is just an HTTP server with two endpoints; what
-it does behind those endpoints is the server author's choice.
+`GET /policy` returns HTTP 200 and a nonempty UTF-8 [policy](06-policy-file.md)
+of at most 1 MiB. The reference service returns the active TOML bytes,
+`Cache-Control: no-store` and signed release metadata. Any other status,
+invalid TOML, invalid inheritance, timeout or failed policy preflight
+refuses the load. Clients use a five-second request timeout.
 
-## Client behaviour summary
+Clients compute the lowercase SHA-256 digest of the received bytes
+themselves. The server's sequential publication number is separate.
+A rollback reuses the digest of the restored document. The same bytes
+can resolve differently across machines due to roots, paths, platform
+features and client versions.
 
-Before reading the per-endpoint detail, the shape of what the
-Denyx client does in production:
+CLI and native hook profiles load on invocation. MCP loads at startup and
+refreshes on the first tools/list or tools/call after the configured age
+(default 300 seconds, range 0–86400). Zero fetches on every such request.
+MCP rebuilds the policy, reruns the host consistency check and replaces
+the runner on successful refresh. A failed refresh refuses the pending
+request and retries on the next tool request. There is no background polling, conditional GET or cancellation of work
+already running. A startup fetch failure prevents MCP from starting.
 
-```
-denyx-mcp startup:
-  if DENYX_POLICY_URL is set:
-    GET <DENYX_POLICY_URL>  with Authorization: Bearer <DENYX_AUTH_TOKEN>
-    expect 2xx with TOML body
-    parse, resolve inheritance, validate
-    use as the active policy
+## Signed releases and receipts
 
-denyx-mcp every effecting capability call:
-  if DENYX_AUDIT_URL is set:
-    POST <DENYX_AUDIT_URL>  with Authorization: Bearer <DENYX_AUTH_TOKEN>
-                            Content-Type: application/json
-                            body = {ts, task_id, step, capability, status, detail}
-    expect 2xx (success), 4xx (permanent failure, no retry),
-           5xx or transport error (retry once)
-    if both attempts fail: log "AUDIT GAP" to stderr, continue
-```
+`Denyx-Version` is a positive decimal publication number. Signed releases
+also send `Denyx-Expires` (Unix seconds, UTC) and `Denyx-Signature`
+(64 signature bytes in hex). Ed25519 signs the following UTF-8 bytes.
+Use decimal integers without padding, lowercase SHA-256 hex of the exact
+body and a final LF. Each `\n` below represents one LF.
 
-Both URLs and the auth token come from environment variables — the
-Denyx client never accepts them on the command line, so they
-cannot end up in shell history or in MCP-config JSON visible to
-the agent. The reserved-env-var invariant in `denyx-policy` makes
-`DENYX_AUTH_TOKEN` and the URL variables unreadable by the agent
-itself, even when a hostile policy lists them in `allow_vars`.
-
-## Authentication
-
-A single mechanism: **HTTP Bearer auth in the `Authorization`
-header**.
-
-```
-Authorization: Bearer <token>
+```text
+denyx-policy-v1\n<version>\n<expires>\n<digest>\n
 ```
 
-The token is opaque to Denyx. The server defines its semantics —
-it might be:
-
-- A long-lived static API key per machine,
-- A short-lived JWT that the operator's identity provider issues,
-- A workload-identity token (e.g. SPIFFE SVID) wrapped as a
-  bearer string.
-
-**The token must be sent on every request to both endpoints**,
-not just the policy fetch. The server is free to reject either
-endpoint independently with `401 Unauthorized` (token missing /
-malformed) or `403 Forbidden` (token valid but lacks the
-permission to fetch this policy / submit audit for this scope).
-
-### Auth is required for any non-trivial deployment
-
-The protocol does not *technically* enforce that the server
-validate the token — a server that ignores the `Authorization`
-header is still wire-conformant. But in practice, **bearer auth
-must be validated** for any deployment where:
-
-- The token is the identity carrier for audit ingest (see
-  [Event identity](#event-identity--who-emitted-this-event)) —
-  without validation, anyone on the network can forge events
-  with any token they choose, and the audit trail becomes
-  meaningless.
-- The server hosts more than one policy and uses the token to
-  decide which one to serve (Pattern 2 in the
-  [routing model](#which-policy-to-serve--the-servers-routing-model))
-  — without validation, anyone can request any policy by
-  guessing its token, exposing tighter or looser rule sets.
-- The audit endpoint stores anything that an attacker would care
-  about — operational telemetry, filesystem paths, URLs the
-  agent visits — which is to say, any audit endpoint that's
-  worth querying later.
-
-**The narrow exceptions** where skipping the auth check is
-defensible:
-
-- **Localhost-loopback dev fixtures.** A `127.0.0.1` server
-  listening on a loopback interface, used only for the local
-  developer's own testing.
-- **Air-gapped private VPCs** where every potential client is
-  already authenticated at the network layer (e.g. mutually-TLS-
-  authenticated workload identities at an ingress sidecar that
-  unwraps before reaching the Denyx server).
-
-In every other shape — corporate networks, the public internet,
-shared dev environments, anything reachable from a co-worker's
-laptop — **validating the bearer token is required**, not
-optional. Treat the protocol's permissiveness as a backwards-
-compatibility hatch for trivial setups, not a license to skip
-auth in production.
-
-There is no other auth mechanism in v1. No mTLS-encoded identity
-in the cert, no signed-request body, no HMAC. If the deployment
-needs those, they belong in front of the Denyx server (a sidecar,
-an API gateway, or an envoy filter) — not in this protocol.
-
-## Endpoint 1: policy fetch
-
-### Request
-
-```
-GET <DENYX_POLICY_URL>
-Authorization: Bearer <token>     (optional)
-Accept: */*                        (the client doesn't filter)
-User-Agent: ureq/2.x               (or whatever the client library
-                                    sends — informational, not
-                                    load-bearing)
-```
-
-The URL is whatever the operator configured. The client passes no
-query parameters, no path parameters, and no request body. **The
-URL itself is the identity of "which policy to serve."** If a
-server wants to serve different policies to different machines /
-projects / teams, it must encode that distinction in either:
-
-- **Different URLs per consumer** (so each agent's
-  `DENYX_POLICY_URL` points at a unique endpoint), or
-- **Bearer-token scope** (the server maps the token to a policy),
-  or
-- A combination of both.
-
-The protocol is silent on which approach the server uses; it just
-defines the wire format.
-
-### Response — success
-
-```
-HTTP/1.1 200 OK
-Content-Type: text/plain          (or application/toml — client
-                                    does not validate this header)
-Content-Length: ...
-
-inherits = "secure-defaults"
-
-[filesystem]
-read_allow  = ["src/**", "tests/**"]
-...
-```
-
-The body **must be a valid Denyx policy TOML document** as defined
-in [agent-policy-spec.md](agent-policy-spec.md). The client:
-
-1. Reads the body as a UTF-8 string.
-2. Parses it with the Denyx TOML loader.
-3. Resolves any `inherits = "..."` preset reference (the
-   resolution is client-side; presets are baked into the Denyx
-   binary, so the server never needs to know about them).
-4. Validates the merged result.
-5. Uses the result as the active policy for the lifetime of the
-   client process.
-
-Any `200`-class status is treated as success. The client does not
-validate the response `Content-Type`; sending `text/plain`,
-`application/toml`, or `application/x-toml` are all fine.
-
-**The body must not be empty.** An empty TOML document is a valid
-TOML expression (it parses to an empty policy), but a default-deny
-policy with no rules is almost never what the operator intended.
-The client refuses to start when the body is empty, with the
-error: *"policy fetch from `<url>` returned an empty body. An
-empty TOML parses to a default-deny policy, which is almost
-certainly not what the operator intended. Refusing to start."*
-
-### Which policy to serve — the server's routing model
-
-Mirroring the audit-event identity question: when 50 developers
-all run `denyx-mcp` with the same `DENYX_POLICY_URL`, how does the
-server decide which TOML to send back?
-
-**v1 protocol: the server decides, using URL + bearer token in
-whatever combination it likes.** The Denyx client passes no query
-parameters, no path parameters, no body, no agent-id header — just
-`GET <url>` with optional `Bearer <token>`. So the server has
-exactly two information sources for routing:
-
-1. The URL the client hit (host, path, query string).
-2. The bearer token in the `Authorization` header.
-
-Four practical patterns, in rough order of operational simplicity:
-
-#### Pattern 1 — One URL, one policy, one token for everyone
-
-`https://denyx.example.com/policy` returns the same TOML to
-every caller. The token (if any) is purely for access control —
-"is this request allowed to fetch the org policy at all?" —
-not for routing.
-
-**Use when:** one global policy applies to everyone in the org;
-the only enforcement-level distinction is "Denyx-gated
-or not." Smallest deployments. Maximally simple server.
-
-#### Pattern 2 — One URL, per-consumer token (server-side token-to-policy mapping)
-
-Every client hits the same `https://denyx.example.com/policy`
-endpoint, but each developer / machine / project gets a unique
-bearer token. The server's database maps `token → policy_id`
-and serves the matching TOML.
-
-**Use when:** different consumers need different policies (a
-junior dev gets a tighter policy than a senior dev; CI gets
-tighter than human; per-team baselines). The token is already
-per-consumer for audit-identity reasons (see audit endpoint
-above), so reusing it for policy routing is "free" — no new
-infrastructure.
-
-This is the natural shape for most production deployments and
-the symmetric counterpart to the audit-identity pattern. Same
-token database powers both endpoints.
-
-#### Pattern 3 — Per-consumer URL (URL itself is the routing key)
-
-Each developer / machine / project gets its own
-`DENYX_POLICY_URL` pointing at a unique endpoint:
-`https://denyx.example.com/policies/team-platform/dev-machine-42`.
-The server maps URL paths to policies (often as a static file
-tree behind a CDN); the token is just for access control.
-
-**Use when:** the server is intentionally dumb (a static-file
-webserver, a CDN, an S3 bucket with signed URLs). No
-policy-routing logic on the server side; the URL distribution
-mechanism is what does the routing.
-
-**Trade-off:** URLs proliferate. If you have 50 developers, you
-have 50 `DENYX_POLICY_URL` values to distribute. Combine with
-direnv / 1Password Shell plugin / your existing
-secret-distribution tool to keep this manageable.
-
-#### Pattern 4 — Hybrid (URL = scope, token = instance)
-
-`https://denyx.example.com/policies/<team>` keeps a per-team
-scope at the URL level; the bearer token within that team
-identifies the specific developer / machine. Server combines
-both signals.
-
-**Use when:** you want clean separation between *what kind of
-policy you get* (URL = team) and *who you are* (token =
-identity). Audit traces are clearer because the URL alone tells
-you the policy version's lineage.
-
-### A note on the symmetry with audit
-
-Both endpoints work the same way: **client passes a URL and an
-optional bearer token; server decides what to do with them**. The
-audit-identity discussion above maps directly onto policy
-routing — the same token database that resolves
-`token → user@example.com` for audit can also resolve
-`token → policy_for_dev_machines.toml` for policy fetch.
-
-Most production deployments use Pattern 2 for both endpoints with
-the same token database backing both. That's the "Denyx for
-Teams" sweet spot: one token per consumer, one server, two
-endpoints, both routed by the same auth context.
-
-### Response — error
-
-| Status | Client behaviour | When the server should use it |
-|--------|------------------|-------------------------------|
-| `2xx` | Parse body as policy TOML | Normal success |
-| `301`, `302`, `307`, `308` | **Treated as failure** | Don't redirect. The client disables auto-redirect. A redirect from a corp-policy URL is a configuration error, not a feature. If you need to relocate the endpoint, change `DENYX_POLICY_URL` on the client. |
-| `400` | Failure with body shown to operator | Malformed request (missing required header, etc.) |
-| `401` | Failure with body shown to operator | Bearer token missing or malformed |
-| `403` | Failure with body shown to operator | Bearer token valid but unauthorised for this policy |
-| `404` | Failure with body shown to operator | No policy assigned to this token / URL combination |
-| `5xx` | Failure with body shown to operator | Server error |
-| `429` | Failure (no automatic retry) | Rate-limited |
-| transport error (DNS, TCP, TLS) | Failure | Network unreachable |
-
-The client emits an actionable error message that includes the
-URL, the status code, and the first 200 characters of the response
-body. Servers should put a human-readable explanation in the body
-(plain text or JSON, whichever — the client just shows it). For
-example:
-
-```
-HTTP/1.1 403 Forbidden
-Content-Type: text/plain
-
-Token is valid but is not authorised to fetch policies for project
-'staging'. Contact your Denyx administrator at security@example.com.
-```
-
-The client does not retry on policy-fetch failures. A failed
-fetch at startup is fatal — the client exits with a non-zero
-status and the operator is expected to fix the configuration and
-restart.
-
-### Timeout
-
-The client uses a **5-second total timeout** (connect + send +
-receive + body read). A server that consistently takes longer
-than 5 seconds to serve a small TOML file is misbehaving and
-operators will notice.
-
-### Caching
-
-There is no client-side caching of policy responses in v1. Every
-client startup performs a fresh fetch. The server may set HTTP
-cache headers; the client ignores them.
-
-If the server wants to push policy updates to a long-running
-client, that requires a v2 extension (e.g. a streaming endpoint
-or a webhook). Not in v1.
-
-## Endpoint 2: audit POST
-
-### Request
-
-```
-POST <DENYX_AUDIT_URL>
-Authorization: Bearer <token>     (optional, same token as policy)
-Content-Type: application/json
-Content-Length: ...
-
-{
-  "ts":         "2026-05-06T18:31:42.842Z",
-  "task_id":    "denyx-mcp-9023",
-  "step":       7,
-  "capability": "fs.read",
-  "status":     "allowed",
-  "detail":     {
-    "path":  "/path/to/project/src/main.rs",
-    "error": null
-  }
-}
-```
-
-One event per HTTP request. No batching in v1; every gate decision
-fires its own POST.
-
-### Audit-event schema
-
-The body is the JSON serialisation of the `AuditEvent` Rust
-struct in `crates/host/src/audit.rs`. Field-by-field:
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `ts` | string (RFC 3339 / ISO 8601 with `Z` suffix) | yes | Wall-clock time of the gate decision, in UTC |
-| `task_id` | string | yes | Caller-supplied identifier for the agent task. The CLI uses one ID per script run; `denyx-mcp` uses one ID per JSON-RPC `tools/call`. Never empty. |
-| `step` | unsigned integer | yes | Monotonic step counter within `task_id`. Starts at 0. The first effecting capability call in a task is `step=0`, the second is `step=1`, etc. |
-| `capability` | string | yes | Name of the gated capability. One of: `fs.read`, `fs.write`, `fs.delete`, `subprocess.exec`, `net.http_get`, `net.http_post`, `net.http_put`, `net.http_patch`, `net.http_delete`, `env.read`, plus any additional capabilities a future Denyx version registers. |
-| `status` | string enum | yes | One of `"allowed"`, `"denied"`, `"errored"`. Snake-case. Servers should treat any other value as a forward-compat unknown and store it without rejecting the event. |
-| `detail` | object | yes | Capability-specific structured detail. Free-form JSON object. The shape depends on `capability` (see below). May be empty `{}` if there's no detail to record. |
-
-**Forward-compatibility note**: future Denyx versions may add new
-top-level fields to `AuditEvent`. Servers should accept and store
-unknown fields rather than reject the event. The client never
-removes a field that's already in v1 without a v2 protocol bump.
-
-### Event identity — who emitted this event?
-
-**v1 protocol: the bearer token is the only identity carrier.**
-
-Look at the audit-event schema above and you'll notice what's
-*not* there: no `agent_id`, no `machine_id`, no `user`, no
-`hostname`. The Denyx client does not stamp a per-event identity
-into the event body. The fields are pure descriptions of *what
-the agent tried to do*, not *who was running the agent*.
-
-This is a deliberate design choice with explicit consequences for
-server implementers. **The server is responsible for joining the
-event to an identity at ingest time**, using the bearer token as
-the join key. Practical patterns:
-
-1. **One bearer token per machine** (or per developer / per CI
-   project). The server's token database maps each token to a
-   structured identity record (`user@example.com`, `host=laptop-42`,
-   `team=platform`, etc.). At ingest, the server looks up the
-   token's identity and writes a denormalised row to the audit
-   table:
-
-   ```
-   audit_events: (ts, task_id, step, capability, status, detail,
-                  user_email, machine_id, team)
-   ```
-
-   Most production deployments will use this pattern. It's the
-   simplest, the auth and the identity stay in one place.
-
-2. **JWT bearer token with claims.** The token itself is a signed
-   JWT. The server validates the signature, extracts the claims
-   (`sub`, `email`, `iss`, custom claims for team / project / etc.),
-   and uses those without needing a separate database lookup.
-   Cleaner for organisations that already issue JWTs from an IdP.
-
-3. **Workload identity** (SPIFFE SVID, GCP service-account token,
-   Kubernetes ServiceAccount JWT). The bearer is whatever the
-   workload identity system issues; the server validates against
-   the identity provider. Right shape for CI agents and headless
-   services where there's no human user.
-
-In all three patterns, the **identity is decided by the server**,
-not by the client. The Denyx client is a dumb event emitter; it
-cannot lie about its identity even in principle, because it
-doesn't know its own identity in the first place — the only
-self-description it has is whatever the operator put in
-`DENYX_AUTH_TOKEN`.
-
-#### Why no `agent_id` field in the event?
-
-Three reasons the v1 spec doesn't include a per-event identity
-field:
-
-1. **Bearer-token identity is already in the request.** Adding a
-   field to the body would duplicate information the HTTP layer
-   already carries, and create the risk of the two disagreeing
-   (a malicious client putting a different `agent_id` than its
-   token is bound to).
-2. **Server-side enrichment is more flexible.** A client-stamped
-   `agent_id` becomes load-bearing for the rest of time. Letting
-   the server derive identity from the token means the server
-   can change identity scoping (per-machine to per-user,
-   per-project to per-team, etc.) without coordinating a wire
-   change.
-3. **Local audit logs don't need it.** The default deployment
-   writes JSONL to disk on the same machine as the agent. There's
-   no identity question — the file IS the per-machine record.
-   Adding identity fields just to satisfy the centralised case
-   is overhead the standalone case doesn't need.
-
-#### v2 candidate: optional client-stamped identity
-
-A future v2 protocol extension could add an optional top-level
-`agent_id` (or `client_id`) field that the client populates from
-an env var (`DENYX_AGENT_ID` or similar). This would make the
-event body self-describing for use cases where the server can't
-or doesn't want to do token-to-identity mapping (forensic
-ingest, multi-tenant log services, etc.). It is **not in v1**;
-servers built today should plan for token-based mapping.
-
-If you need client-stamped identity *today* without waiting for
-v2: a simple proxy in front of the audit endpoint can inject the
-identity into the event body based on the request's bearer
-token. Decorate-then-store is a common ingest pattern and works
-with any v1-conforming Denyx client unchanged.
-
-### Capability-specific `detail` shape
-
-The `detail` object is structured per-capability. Current shapes:
-
-#### `fs.read` / `fs.write` / `fs.delete`
-
-```json
-{
-  "path":  "/absolute/or/relative/path/to/file",
-  "error": null     // or a string describing the policy violation
-}
-```
-
-#### `subprocess.exec`
-
-```json
-{
-  "argv":  ["git", "status", "--short"],
-  "error": null
-}
-```
-
-#### `net.http_get` / `net.http_post` / `net.http_put` / `net.http_patch` / `net.http_delete`
-
-```json
-{
-  "url":   "https://api.github.com/repos/owner/name",
-  "error": null
-}
-```
-
-#### `env.read`
-
-```json
-{
-  "var":   "PATH",
-  "error": null
-}
-```
-
-The `error` field is `null` when `status == "allowed"`, and a
-human-readable string explaining the denial when `status ==
-"denied"` or `"errored"`. Servers MUST NOT rely on a specific
-error-string format; the wording can change between Denyx
-versions.
-
-### Response — success
-
-```
-HTTP/1.1 204 No Content
-```
-
-or
-
-```
-HTTP/1.1 200 OK
-Content-Type: application/json
-Content-Length: 2
-
-{}
-```
-
-Any `2xx` status is treated as success. The response body is
-**ignored** by the client. Servers that want to log the event ID
-back to the client can return `200 OK` with a JSON body, but the
-client throws it away.
-
-### Response — error
-
-| Status | Client behaviour | When the server should use it |
-|--------|------------------|-------------------------------|
-| `2xx` | Success — done | Event accepted |
-| `4xx` (any) | **No retry.** Logs `AUDIT GAP` to stderr and continues. | Permanent client error: missing/invalid token, malformed event, scope/quota exhausted, etc. Retrying won't fix it. |
-| `5xx` (any) | Retry once after no delay; if the second attempt also fails, logs `AUDIT GAP` to stderr and continues. | Transient server error (overload, maintenance, downstream outage). |
-| Transport error (DNS, TCP, TLS) | Retry once; if the second attempt also fails, logs `AUDIT GAP` to stderr and continues. | Network failure. |
-
-This is the **most important behavioural property of the
-protocol**: an audit POST failure does NOT block the underlying
-capability call. The capability has already been gated by the
-local policy at this point; the audit POST is a record-keeping
-side effect. If the audit server is down, the agent continues to
-work — but with a documented audit gap that the server can
-detect by `task_id` / `step` discontinuities in its database.
-
-If a deployment wants stricter behaviour ("refuse the call when
-audit is unavailable"), that's a v2 extension. The current Denyx
-client documents the audit-gap behaviour honestly and operators
-can set up monitoring on the stderr stream to detect prolonged
-outages.
-
-### Timeout
-
-The client uses a **2-second total timeout per attempt** (connect
-+ send + receive). With one retry, the worst-case impact on a
-single capability call is ~4 seconds plus DNS. The 2-second
-budget is intentionally tight: every gated call in the agent's
-script blocks waiting for the audit POST, so a slow audit server
-adds linear cost to every operation.
-
-### Idempotency
-
-The `(task_id, step)` pair uniquely identifies an audit event.
-**Servers should treat duplicate `(task_id, step)` POSTs as
-idempotent**: deduplicate them, or accept the duplicate
-silently. The client's retry-once policy on 5xx and transport
-errors means a server that processes an event but fails to
-respond will see the same event again. Idempotency on the server
-side prevents double-counting.
-
-### Ordering
-
-Events arrive in `(task_id, step)` order **per task**. Across
-tasks, ordering is not guaranteed: events from `task_id=A,
-step=0` and `task_id=B, step=0` may arrive in either order,
-because tasks run on independent timelines.
-
-Within a task, events are emitted serially in step order. The
-client does not buffer or batch events.
-
-### Hash chain (informational)
-
-When the client uses a local `JsonlAuditSink` (writing to a JSONL
-file on disk), each event is augmented with two extra fields —
-`denyx_seq` (a monotonic counter) and `denyx_prev_hash` (the
-SHA-256 of the previous line) — that form a tamper-detectable
-chain.
-
-**These fields are NOT sent over the audit POST in v1.** The
-local-file chain and the HTTP audit stream are independent
-mechanisms; the HTTP audit endpoint receives the bare
-`AuditEvent` only. A v2 extension might add chain fields to the
-HTTP body for end-to-end tamper detection. Out of scope today.
-
-## TLS / transport
-
-In production deployments, **HTTPS is strongly recommended**:
-
-- The bearer token is exposed in cleartext otherwise.
-- Audit events contain operationally sensitive content
-  (filesystem paths, URLs, command argvs).
-- Policy responses are TOML — readable for everyone on the wire.
-
-The client supports HTTP and HTTPS URLs equivalently (same auth,
-same body parsing). Local-development and on-prem-private-network
-deployments can use plain HTTP; the protocol does not enforce TLS.
-
-The client uses a stock `ureq` agent with TLS via either rustls
-or native-tls (depends on the build feature). System CA roots
-are trusted by default; servers presenting a corporate-CA
-certificate are accepted as long as the corp CA is in the system
-trust store. Self-signed certificates require `webpki-roots` /
-custom-CA configuration that's not exposed in the v1 client; for
-testing, use HTTP.
-
-## Operator's reference: minimum conforming server
-
-The smallest server that implements this spec, **with bearer-token
-validation**, is below. **This code has been run end-to-end
-against the v0.1 `denyx-mcp` client** — `denyx-mcp` fetches the
-policy from `/policy`, resolves the `secure-defaults` preset,
-and initialises successfully; unauthenticated requests are
-rejected with `401`; valid audit POSTs return `204`.
-
-```python
-#!/usr/bin/env python3
-"""Minimal Denyx-conformant policy + audit server, with bearer-auth.
-
-Pseudo-Python; not production-ready. Illustrates the wire protocol
-with bearer-auth validation. Real production servers should:
-  - replace the in-memory token + policy with a database
-  - back the audit handler with durable storage
-  - serve over TLS via a reverse proxy (nginx, Caddy, ingress sidecar)
-  - add request logging and metrics
-"""
-from http.server import BaseHTTPRequestHandler, HTTPServer
-import json
-import secrets
-
-# Auth: the single bearer token this server accepts. In production
-# this is a database lookup keyed on the token (or on a JWT
-# subject); here it's one constant for the simplest possible
-# example.
-EXPECTED_TOKEN = "dev-laptop-token-abc123"
-
-# The policy this server returns to any successfully-authenticated
-# request. In production the server typically returns a different
-# policy per token / per team / per project (see the "Which policy
-# to serve" section above for the routing patterns); a minimal
-# example serves the same policy to anyone who authenticates.
-POLICY_TOML = """\
-inherits = "secure-defaults"
-
-[filesystem]
-read_allow  = ["src/**"]
-write_allow = ["/tmp/**"]
-"""
-
-
-def is_authorised(headers):
-    """True if the Authorization header carries the expected
-    bearer token. Uses constant-time comparison to avoid
-    timing-oracle attacks on the equality check."""
-    auth = headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
-        return False
-    presented = auth[len("Bearer "):].strip()
-    return secrets.compare_digest(presented, EXPECTED_TOKEN)
-
-
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path != "/policy":
-            self.send_error(404)
-            return
-        if not is_authorised(self.headers):
-            self.send_error(401, "Bearer token missing or invalid")
-            return
-        body = POLICY_TOML.encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/toml")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_POST(self):
-        if self.path != "/audit":
-            self.send_error(404)
-            return
-        if not is_authorised(self.headers):
-            self.send_error(401, "Bearer token missing or invalid")
-            return
-        length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(length)
-        try:
-            event = json.loads(body)
-        except json.JSONDecodeError:
-            self.send_error(400, "audit body must be valid JSON")
-            return
-        print(f"AUDIT: {event['capability']} {event['status']} "
-              f"task={event['task_id']} step={event['step']}")
-        self.send_response(204)
-        self.end_headers()
-
-
-if __name__ == "__main__":
-    HTTPServer(("127.0.0.1", 8765), Handler).serve_forever()
-```
-
-Save as `denyx_example_server.py`, run it
-(`python3 denyx_example_server.py`), then point a Denyx client at
-it:
+With a pinned key, missing or invalid signatures refuse the load.
+Expiry limits the next MCP dispatch even before the regular refresh.
+A signed cache can cover transport errors only within the configured
+offline window and the signed lifetime. See [policy operation](11-denyx-for-teams.md#sign-and-restrict-policy)
+for clock, storage and replay limits. The signature does not bind a
+specific machine, tenant or origin. Isolate signing keys by policy stream.
+
+After accepting a version online, an enrolled client posts an
+[acknowledgement](../protocol/ack.schema.json) to `/ack`. Return 204 on
+storage, 403 on identity mismatch or 409 on unknown version and digest.
+The reference server keeps the latest receipt by arrival time until credential rotation.
+For managed credentials both producers require a verified remote receipt
+matching the assigned signed version, digest and unexpired timestamp in the
+write transaction. A mismatch returns 409 and preserves the previous
+receipt. If an assignment changes between fetch and acknowledgement, fetch
+the assigned release again. Reassignment after acknowledgement can still
+race with execution. Managed workers require 204 before use. Ordinary
+enrolled clients log an acknowledgement failure and retain their prior behaviour. Treat
+every field as a producer claim. There is no proof of execution.
+
+## Health and sequence checkpoints
+
+An enrolled client can POST a [heartbeat](../protocol/heartbeat.schema.json)
+to `/heartbeat` (maximum 16 KiB). It returns 204 after storage. Server
+receipt time drives liveness. The optional `managed` flag on `/client`
+identifies an operator-provisioned service. Older servers without this
+flag support ordinary enrollment only.
+
+Managed service events require the enrolled identity, MCP adapter,
+a 32-hex `stream_id` and a positive `producer_seq`. The client persists
+a reservation under an exclusive writer lock before publishing the queue
+file. The corresponding heartbeat can start at zero. The service tracks
+the maximum position across events and heartbeats per producer and stream.
+Reusing a position for another event returns 409. Identical event retries
+remain idempotent. A later arrival can close a gap. These positions are
+independent of local JSONL chain numbers and server ingestion sequence.
+Sequence continuity cannot establish whether a producer reported every action.
+
+## Audit ingest
+
+`POST /audit` carries a single JSON object with `Content-Type: application/json`.
+The Elixir service accepts up to 2 MiB.
+
+
+`POST /audit/batch` accepts a JSON array of 1–100 events within the
+same limit. Commit all events in one transaction or roll back the batch.
+Apply the same deduplication rules as for single requests.
+
+## Event identity and visibility
+
+The [JSON schema](../protocol/event.schema.json) describes 2.1 producers.
+See the [example](../protocol/event.example.json). The reference server
+checks core fields and claimed identity. It also accepts legacy bodies
+and does not perform full JSON Schema validation on every insert.
+
+| Field | Semantics |
+|---|---|
+| `schema_version`, `client_version` | Wire revision and separate producer package version. |
+| `event_id` | 128 random bits encoded as lowercase hex. Created before fan-out. |
+| `instance_id`, `session_id` | Process ID generated by Denyx and hashed hook session when available. MCP uses the server instance for the session. |
+| `request_id` | Groups one MCP call with its effects and result. Unique per submitted hook attempt. CLI uses the run's process instance. |
+| `task_id`, `step` | Legacy correlation fields. Steps can repeat or have gaps. |
+| `ts`, `duration_ms` | UTC client time and optional elapsed time for hook evaluation or MCP dispatch, including synchronous reporting on that path. |
+| `kind`, `capability` | Tool request, effect, result or hook attempt. Unrecognized tool names map to `unmapped` on managed paths. |
+| `decision`, `enforced`, `enforcement_mode` | Evaluation and Denyx enforcement context. A native pass never grants host permission. |
+| `rule_id` | Stable category such as `filesystem.capability` or `filesystem.resource`. It cannot identify an individual TOML line. |
+| `status`, `outcome` | Request outcome starts null. Hook execution stays unknown. Effects report their status and tool results carry success or an error class. |
+| `policy_revision`, `effective_revision` | Remote body hash or loaded local snapshot hash, with a second digest for layered mode. Failed refresh uses source `unavailable` and an empty revision. |
+| `adapter`, `coverage` | Scope of observed calls and availability of results and effects. The registered harness label does not expand coverage. |
+
+| Adapter | Submitted work visible to Denyx | Outside coverage |
+|---|---|---|
+| Claude PreToolUse | Hook attempts, advice, veto or ask | Subsequent host execution and tools skipping the hook |
+| Codex, Hermes, Claude and other MCP clients | Calls to Denyx MCP tools, their results and recorded effects | Native tools, other MCP servers and host processes |
+| CLI runtime | Recorded script effects and optional admission record | A general host command log or a terminal record for every script |
+
+Managed clients default to `DENYX_TELEMETRY=standard`. Minimal keeps
+identifiers, policy context, capability, decision, layer and reason code.
+Standard adds available timing, resource class, a target reference keyed
+for this process, and the filesystem field and SHA-256 pattern digest
+where the decision supplies them. A field without a digest can indicate a
+missing grant. An allowed policy check does not guarantee successful I/O.
+Other capabilities may have only a category. A pattern digest can reveal
+guessable patterns. Target references cannot correlate different workers.
+
+For temporary diagnostics set `DENYX_TELEMETRY=diagnostic` and
+`DENYX_DIAGNOSTIC_UNTIL` to an absolute Unix second within the next hour.
+The legacy detailed spelling requires the same deadline. Missing, invalid
+or expired deadlines fall back to the default. Diagnostics add redacted
+argument names and error categories. The Rust client excludes argument
+values, filenames, outputs and free-text errors from these fields.
+Treat historical and third-party payloads as sensitive. Legacy local-only
+logs can retain raw details unless a tier is explicitly selected.
+
+
+One decoded MCP tools/call can produce a request, zero or more effects
+and a result. A successful tool result can contain several allowed
+effects. A failed result does not undo prior effects. Do not count
+effects as tool invocations. Malformed transport messages, failed
+startup and missing hooks can produce no events. A crash or delivery
+failure can leave an unmatched request.
+
+The local JSONL chain fields `denyx_seq` and `denyx_prev_hash` are
+outside the HTTP envelope.
+
+## Acknowledgement and replay
+
+Commit before acknowledging. The reference server returns 204 on
+durable insert or an identical retry. Its unique key is **authenticated
+producer plus event_id**. Reusing the key with a different JSON value
+returns 409. Invalid input returns 400 or 413. Storage errors return 503.
+Clients accept any 2xx. Direct delivery waits up to two seconds per
+attempt, retries a transport failure or 5xx once, and logs a gap on
+failure. A 4xx ends the immediate attempt. No redirect is followed.
+
+With a disk queue, the replay worker keeps retryable files pending and
+quarantines permanent per-record rejections. An interrupted worker can send a record
+again after a successful insert. Preserve producer identity across token
+rotation. Arrival order is not guaranteed. The PostgreSQL sequence records
+ingestion order only. See [queue operation](11-denyx-for-teams.md#queued-delivery).
+
+## Verification
+
+Use an isolated HTTPS test producer and a published policy. The standalone
+test **writes two synthetic events and a synthetic policy receipt**.
+It uses only Python's standard library and the adjacent example. Omit
+`--ca` for system trust.
 
 ```sh
-DENYX_POLICY_URL=http://127.0.0.1:8765/policy \
-DENYX_AUDIT_URL=http://127.0.0.1:8765/audit \
-DENYX_AUTH_TOKEN=dev-laptop-token-abc123 \
-denyx-mcp --confirm-mode auto
+python3 -B protocol/conformance.py https://test.example.org --ca test-ca.pem < /operator/test-token
 ```
 
-Or hit it directly with `curl` to test each path:
+The test checks version handling, authorization, policy retrieval,
+identity, receipt submission, idempotency, conflicts and atomic batch
+failure. It cannot verify server retention or a real deployment's access
+controls. Run `python3 -B protocol/validate.py` with `jsonschema` and
+`openapi-spec-validator` installed to check schemas and examples.
+Optional JSONL filenames validate real event logs. After building both
+binaries, run `python3 -B scripts/test_team.py` for client checks.
 
-```sh
-# Should 401 (no auth):
-curl -i http://127.0.0.1:8765/policy
+## Approval before dispatch
 
-# Should 200 + TOML body:
-curl -i -H "Authorization: Bearer dev-laptop-token-abc123" \
-     http://127.0.0.1:8765/policy
+In the Elixir service, issuing a credential permits identity lookup at
+GET /client. It does not authorize policy download. The server requires
+administrator assignment of a signed and unexpired version
+before serving /policy, /ack, /heartbeat, /audit or /audit/batch.
+A pending or stale assignment returns 403 even for queued uploads. A
+revoked credential or closed lease returns 401. Keep undelivered records
+protected and retry after reapproval while the credential is valid.
 
-# Should 204:
-curl -i -H "Authorization: Bearer dev-laptop-token-abc123" \
-        -H "Content-Type: application/json" \
-        -d '{"ts":"2026-05-06T18:31:42.842Z","task_id":"t-1",
-             "step":0,"capability":"fs.read","status":"allowed",
-             "detail":{"path":"src/main.rs","error":null}}' \
-     http://127.0.0.1:8765/audit
-```
+`denyx team wait-approval --timeout 300` polls /policy while access is
+forbidden. It returns success on an eligible 2.1 response. This is a
+readiness check. The managed MCP worker independently verifies the
+signature and requires an online receipt before dispatch. It refreshes
+on every tool request. A new release after the receipt can still race
+with work in progress. Stop in-flight work at the supervisor.
 
-> **Note:** this example serves over plain HTTP and binds to
-> `127.0.0.1` (localhost only) for clarity. For any production
-> deployment that's reachable beyond localhost, terminate TLS in
-> front of this server (nginx / Caddy / an ingress sidecar) — the
-> bearer token in the `Authorization` header is sent in cleartext
-> on HTTP and anyone on the network path can capture and replay
-> it. See the [TLS / transport](#tls--transport) section.
-
-## Conformance test vectors
-
-A v1-conforming server must accept all of the following audit-POST
-bodies (capability detail shape is *not* normative — these are
-illustrative fixtures showing the field types):
-
-```json
-{
-  "ts": "2026-05-06T18:31:42.842Z",
-  "task_id": "t-1",
-  "step": 0,
-  "capability": "fs.read",
-  "status": "allowed",
-  "detail": {"path": "src/main.rs", "error": null}
-}
-```
-
-```json
-{
-  "ts": "2026-05-06T18:31:43.001Z",
-  "task_id": "t-1",
-  "step": 1,
-  "capability": "subprocess.exec",
-  "status": "denied",
-  "detail": {"argv": ["rm", "-rf", "/"], "error": "command 'rm' not in allow_commands"}
-}
-```
-
-```json
-{
-  "ts": "2026-05-06T18:31:43.124Z",
-  "task_id": "t-1",
-  "step": 2,
-  "capability": "net.http_get",
-  "status": "errored",
-  "detail": {"url": "https://malicious.example/", "error": "host not in http_get_allow"}
-}
-```
-
-A v1-conforming server must serve any valid Denyx-spec TOML in
-response to a policy-fetch GET. The simplest valid response body:
-
-```toml
-inherits = "secure-defaults"
-```
-
-That is one line, parses correctly, resolves the secure-defaults
-preset, and produces a working policy.
-
-## Out of scope (v1)
-
-Things this spec deliberately does not cover. Each is a
-candidate for a future v2 extension or for parallel
-specifications:
-
-- **Streaming policy push.** v1 is fetch-on-startup only. Live
-  revocation requires a long-lived connection.
-- **Audit batching.** One event per POST. High-volume deployments
-  may want a `POST /audit/batch` shape.
-- **Event acknowledgement IDs.** The client doesn't surface the
-  server's response body; idempotency keys today are
-  `(task_id, step)` only.
-- **Hash-chain transport.** The local JSONL chain is not
-  reflected on the wire.
-- **Schema discovery / capability negotiation.** Clients and
-  servers commit to v1 by configuration; there is no `OPTIONS`
-  endpoint or version handshake.
-- **mTLS, signed bodies, HMAC.** Bearer tokens only.
-- **Approval brokering.** When a `requires_approval` capability
-  fires and there's no human at the agent's terminal, routing
-  the elicitation to Slack / email / Teams is not part of the
-  policy/audit server protocol. That's a separate service.
-
-## Related documents
-
-- [agent-policy-spec.md](agent-policy-spec.md) — the TOML schema
-  the policy-fetch endpoint must serve.
-- [03-architecture.md](03-architecture.md) — how the client fits
-  the policy and audit responses into its runtime.
-- [04-security-threat-model.md](04-security-threat-model.md) — what
-  Denyx assumes about the network between the client and the
-  server (TL;DR: the network is hostile; HTTPS or a private VPC
-  is required for production).
+Managed enrollments reject local CLI run, hook and hook-daemon execution.
+The server cannot control standalone installations, unmediated tools,
+personal clients using local or offline policies, or users who can change
+the launcher. Only a protected managed worker supplies this execution gate.

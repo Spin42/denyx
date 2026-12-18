@@ -129,7 +129,15 @@ policies.
 | `delete_allow`    | Paths the script may delete (`fs.delete`)                        |
 | `deny`            | Belt-and-suspenders denylist; **deny wins** over any allow       |
 
-Patterns are gitignore-style globs (powered by the `globset` crate).
+Filesystem patterns use `globset`. A single `*` or `?` stays within
+one component. Use `**` for recursion. A trailing slash is trimmed
+before expansion, so `private/` and `private` are both bare names.
+Denies apply to matching ancestors as well as the requested path,
+before and after resolution. A bare allow pattern such as `*.txt`
+matches at every depth. Prefer `inputs/*.txt` for a single directory.
+Linux denies `/proc` through this gate independently of preset choice.
+A trusted overlay can remove inherited list entries with `!X`.
+
 The form is **auto-detected** — you can freely mix all three in the
 same list:
 
@@ -509,14 +517,13 @@ allow_commands = ["python3", "git", "make"]
 sandbox        = "bwrap"   # deprecated; see note above
 ```
 
-Properties (unchanged from the pre-deprecation behaviour):
+Properties:
 - Linux-only. Requires `bubblewrap` installed (`apt install
   bubblewrap` on Debian/Ubuntu, `dnf install bubblewrap` on
   Fedora). Denyx refuses to load if `sandbox = "bwrap"` is set but
   the binary isn't on `PATH`.
 - Per-call overhead: ~10-50ms for the namespace setup.
-- Network: kept (`--share-net`) if any `[network].http_*_allow` is
-  populated; otherwise the netns is dropped (`--unshare-net`).
+- Network isolation uses `--unshare-net` even with HTTP grants.
 - Process: `--die-with-parent`, `--unshare-pid/uts/ipc`,
   `--new-session`.
 - Env: `--clearenv` then `--setenv` per declared `allow_vars`.
@@ -556,13 +563,13 @@ Properties:
 - Linux-only, unprivileged (no special capabilities or setup beyond a
   new-enough kernel). Denyx refuses to load if `sandbox = "landlock"`
   is set but the running kernel doesn't support Landlock.
-- Filesystem access scoped to the policy's allow lists plus a minimal
-  system-path baseline needed to exec at all (same list bwrap uses).
-- Network: TCP bind/connect denied entirely when no
-  `[network].http_*_allow` is populated (same condition bwrap uses for
-  `--unshare-net`), on kernels supporting Landlock ABI v4 (Linux
-  6.7+); older kernels get the filesystem restriction only, via this
-  layer's best-effort degradation.
+- The Landlock baseline grants system paths plus four device files
+  (`null`, `zero`, `random`, `urandom`). It omits blanket `/proc` and
+  `/dev` grants. Review additional policy prefixes independently.
+- HTTP grants are for host calls only. Seccomp refuses IPv4 and IPv6
+  socket creation. Landlock also requests TCP bind/connect restrictions
+  from ABI V4 and signal and abstract-socket scopes from V6. Older
+  kernels apply the supported subset.
 - Env: filtered the same way as the default (unsandboxed) mode —
   Landlock has no env-clearing mechanism of its own, so Denyx's usual
   `env_clear()` + allow-listed re-injection still does that part.
@@ -597,7 +604,8 @@ Resource caps applied to the Starlark evaluator itself.
 
 | Field                 | Effect                                                                                |
 |-----------------------|---------------------------------------------------------------------------------------|
-| `max_seconds`         | Wall-time cap (seconds). Checked at the entry of every effecting capability call. Past the deadline, the call returns a typed `RuntimeLimit` error before the action runs (exit code 6 in the CLI). `None` (default) ⇒ unlimited. |
+| `max_seconds`         | Wall-time cap (seconds). Checked at call entry and during child supervision. Past the deadline, the call returns a typed `RuntimeLimit` error before the action runs (exit code 6 in the CLI). `None` (default) ⇒ unlimited. |
+| `no_output_after_local_only_read` | Defaults to false. When enabled a successful local-only read blocks all later host calls and prints in the run. |
 | `max_callstack_size`  | Maximum Starlark call-stack depth. Defends against recursion bombs. Forwarded to `Evaluator::set_max_callstack_size`. `None` (default) ⇒ Starlark's built-in default.                  |
 
 ```toml
@@ -606,16 +614,20 @@ max_seconds        = 30
 max_callstack_size = 200
 ```
 
-**Limitation worth knowing**: `max_seconds` is checked at
-capability-call entry, not on every Starlark statement. A pure
-busy-loop with no I/O (`def f(): return f()` is caught by
-`max_callstack_size`; a `for _ in range(10**9)` inside a `def`
-without any builtin call is NOT caught by either knob and will run
-to completion). Starlark has no public per-statement abort hook in
-the current upstream API. **For total isolation against malicious
-or runaway scripts, run Denyx inside a container.** This is the
-deliberate layering the threat model assumes — Denyx is the
-language-runtime gate, container/VM is the OS-isolation gate.
+Strict flow mode applies to files (including ranges), environment
+values, command results and HTTP responses classified local-only.
+It activates even for empty strings. Later reads could send arguments
+to an approval hook or audit log, so those reads are refused too.
+Later evaluation errors return a fixed refusal. Timing, success or
+failure and earlier outputs remain observable. Without this option,
+the verifier and finite runtime transform checks still apply.
+
+Each child's stdout and stderr are capped separately at 1 MiB.
+Set `max_seconds` for a child deadline. The deadline does not preempt
+every blocking IO call or pure native computation. Wasm fuel limits
+guest instructions separately. Use OS supervision for process-tree
+and memory limits. See the [strict example](../examples/policies/strict.toml)
+for a deployment without subprocess access.
 
 ### `[tools]`
 

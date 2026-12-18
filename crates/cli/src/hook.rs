@@ -29,17 +29,10 @@
 //!   an argv array. A hand-rolled quote-aware shell grammar is
 //!   exactly the kind of subtly-wrong parser that turns into a
 //!   policy bypass; over-denying is the safe failure mode here.
-//! - **Exit-code contract is deliberately narrow, unlike every
-//!   other `denyx` subcommand.** Claude Code's `PreToolUse` hooks
-//!   fail OPEN on anything other than exit code 2 (a crash, a
-//!   timeout, exit code 1, malformed JSON on exit 0 all let the
-//!   tool call proceed — this is documented Claude Code behavior,
-//!   not a Denyx choice). So `denyx hook` guarantees: exit 0 only
-//!   on a confirmed ALLOW with valid JSON on stdout; exit 2 for
-//!   every other outcome, including internal errors and panics.
-//!   `run_and_exit` wraps its own logic in `catch_unwind` so a bug
-//!   in this file can't fail open via Rust's default panic exit
-//!   code (101, which Claude Code would treat as non-blocking).
+//! - **Exit codes.** Return 0 for confirmed allow and 2 on denial or
+//!   internal errors. A default Claude Code hook can time out without a
+//!   veto. Supported clients can set onFailure to block. See the separate
+//!   managed route in docs/managed-claude.md.
 //! - **Field names for `tool_input` are inferred from Claude Code's
 //!   documented hook payload shape as of this writing** (`command`
 //!   for Bash, `file_path` for Read/Write/Edit, `path` for
@@ -64,6 +57,9 @@ use serde_json::Value;
 
 #[derive(Parser, Debug)]
 pub struct HookArgs {
+    /// Opt in to a modular profile. Neutral decisions preserve host permissions.
+    #[arg(long,conflicts_with_all=["policy","audit_log","daemon_socket","task_id"])]
+    pub config: Option<PathBuf>,
     /// Path to the policy TOML file. If omitted, falls back to the
     /// built-in `secure-defaults` baseline (denies every fs / net /
     /// subprocess capability) — same fail-closed default as `denyx
@@ -97,7 +93,7 @@ pub struct HookArgs {
     /// policy parse, which is `denyx hook`'s dominant per-call cost
     /// and the main reason a slow invocation could ever approach a
     /// calling harness's hook timeout (Claude Code's `PreToolUse`
-    /// hooks fail OPEN on timeout — see this module's top-level doc).
+    /// hooks can fail open on timeout by default — see this module's top-level doc).
     /// If the daemon is unreachable (not started, crashed, stale
     /// socket file) this process transparently falls back to
     /// evaluating the request itself with ITS OWN `--policy`/
@@ -143,7 +139,7 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
 
 /// One authorization outcome for a translated tool call.
 #[derive(Debug, PartialEq, Eq)]
-enum Decision {
+pub(crate) enum Decision {
     Allow,
     Deny(String),
 }
@@ -178,8 +174,17 @@ fn execute(args: &HookArgs) -> Result<(), String> {
 
     let request: Value =
         serde_json::from_str(&input).map_err(|e| format!("malformed JSON on stdin: {e}"))?;
+    if let Some(path) = &args.config {
+        let response = crate::modules::hook(path, &request).map_err(|e| format!("{e:#}"))?;
+        println!("{response}");
+        return Ok(());
+    }
     let policy = load_policy(args.policy.as_deref())?;
+    denyx_host::team::guard(&policy).map_err(|e| e.to_string())?;
     let audit = build_audit_sink(args, &policy);
+    let audit = denyx_host::provider::Revision::from_path(&policy, args.policy.as_deref())
+        .map_err(|e| e.to_string())?
+        .wrap(audit);
     match handle_request(&policy, &audit, &args.task_id, &request) {
         Ok(output) => {
             println!("{output}");
@@ -244,19 +249,34 @@ pub(crate) fn load_policy(path: Option<&Path>) -> Result<Policy, String> {
 /// to and run the same policy check `denyx run`'s Starlark builtins
 /// would. Unrecognized tools deny — see module doc on why this list
 /// is deliberately not "default allow."
-fn translate_and_check(tool_name: &str, tool_input: &Value, policy: &Policy) -> Decision {
+pub(crate) fn translate_and_check(
+    tool_name: &str,
+    tool_input: &Value,
+    policy: &Policy,
+) -> Decision {
+    translate_with_match(tool_name, tool_input, policy, &mut None)
+}
+
+pub(crate) fn translate_with_match<'a>(
+    tool_name: &str,
+    tool_input: &Value,
+    policy: &'a Policy,
+    evidence: &mut Option<(&'static str, Option<&'a str>)>,
+) -> Decision {
+    use denyx_policy::FsAction;
+    let mut check = |path: &Path, action| {
+        let (result, rule) = policy.check_fs_with_rule(path, action);
+        *evidence = Some(rule);
+        result
+    };
     match tool_name {
         "Read" | "NotebookRead" => {
-            check_required_path(tool_input, "file_path", |p| policy.check_fs_read(p))
+            check_required_path(tool_input, "file_path", |p| check(p, FsAction::Read))
         }
-        "Write" | "NotebookEdit" => {
-            check_required_path(tool_input, "file_path", |p| policy.check_fs_write(p))
+        "Write" | "NotebookEdit" | "Edit" | "MultiEdit" => {
+            check_required_path(tool_input, "file_path", |p| check(p, FsAction::Write))
         }
-        "Edit" | "MultiEdit" => {
-            check_required_path(tool_input, "file_path", |p| policy.check_fs_write(p))
-        }
-        "Glob" => check_optional_path(tool_input, "path", |p| policy.check_fs_read(p)),
-        "Grep" => check_optional_path(tool_input, "path", |p| policy.check_fs_read(p)),
+        "Glob" | "Grep" => check_optional_path(tool_input, "path", |p| check(p, FsAction::Read)),
         "WebFetch" => check_url(tool_input, policy),
         "Bash" => check_bash(tool_input, policy),
         other => Decision::Deny(format!(
@@ -269,7 +289,7 @@ fn translate_and_check(tool_name: &str, tool_input: &Value, policy: &Policy) -> 
 fn check_required_path(
     tool_input: &Value,
     field: &str,
-    check: impl Fn(&Path) -> Result<PathBuf, denyx_policy::PolicyError>,
+    check: impl FnOnce(&Path) -> Result<PathBuf, denyx_policy::PolicyError>,
 ) -> Decision {
     match tool_input.get(field).and_then(|v| v.as_str()) {
         Some(path_str) => match check(Path::new(path_str)) {
@@ -285,7 +305,7 @@ fn check_required_path(
 fn check_optional_path(
     tool_input: &Value,
     field: &str,
-    check: impl Fn(&Path) -> Result<PathBuf, denyx_policy::PolicyError>,
+    check: impl FnOnce(&Path) -> Result<PathBuf, denyx_policy::PolicyError>,
 ) -> Decision {
     let owned_cwd;
     let path: &Path = match tool_input.get(field).and_then(|v| v.as_str()) {
@@ -360,7 +380,7 @@ fn find_shell_composition(command: &str) -> Option<char> {
 /// there is no shell syntax to expand, so this only needs to handle
 /// literal word-splitting — no variable expansion, no globbing, no
 /// backslash escapes outside double quotes.
-fn tokenize_simple_command(command: &str) -> Result<Vec<String>, String> {
+pub(crate) fn tokenize_simple_command(command: &str) -> Result<Vec<String>, String> {
     let mut argv = Vec::new();
     let mut chars = command.chars().peekable();
     loop {
@@ -429,7 +449,12 @@ fn emit_audit(
         ),
     };
     audit.emit(AuditEvent {
-        ts: chrono::Utc::now().to_rfc3339(),
+        meta: denyx_host::audit::EventMeta {
+            kind: "hook_attempt".into(),
+            outcome: Some("unknown".into()),
+            ..denyx_host::audit::EventMeta::new()
+        },
+        ts: denyx_host::audit::now_iso(),
         task_id: task_id.to_string(),
         step: 1,
         capability: format!("hook.{tool_name}"),

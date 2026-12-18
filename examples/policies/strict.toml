@@ -1,0 +1,12 @@
+# Install as denyx.toml at the deployment root. Only publish files
+# intended for the model under inputs/. No subprocess or network grants.
+inherits = "secure-defaults"
+name = "strict-read-only"
+
+[filesystem]
+read_allow = ["inputs/*.txt"]
+
+[runtime]
+max_seconds = 5
+max_total_calls = 16
+no_output_after_local_only_read = true

@@ -37,6 +37,8 @@ use denyx_policy::Policy;
 /// gate is incomplete.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Host {
+    Codex,
+    Hermes,
     /// Anthropic Claude Code. Writes `.mcp.json` + `.claude/settings.json`.
     /// Full lockdown: built-in deny list + OS sandbox.
     Claude,
@@ -101,7 +103,7 @@ pub enum Sandbox {
 ///
 /// Policy/audit can each be wired as either a local file or a remote
 /// HTTP endpoint. When `policy_url` is `Some`, the generated MCP entry
-/// uses `--policy-url <URL>` instead of `--policy <path>`; same for
+/// uses DENYX_POLICY_URL instead of `--policy <path>`. Likewise for
 /// `audit_url` vs `--audit-log <path>`. A local `policy_path` is still
 /// required at host-config time because the OS-sandbox stanza
 /// (`allowedDomains`/`allowWrite`) is derived from the policy's
@@ -170,21 +172,15 @@ const OPENCODE_DENY_TOOLS: &[&str] = &[
 
 /// Build the (`command`, `args`) pair for the MCP server entry given
 /// the platform and the resolved binary location. The denyx-mcp args
-/// (`--policy`/`--policy-url`, `--audit-log`/`--audit-url`,
+/// (`--policy` and `--audit-log` for local destinations,
 /// `--confirm-mode auto`) are appended after any platform wrapper args.
 pub fn build_command_and_args(opts: &Opts) -> (String, Vec<String>) {
     let mut denyx_args: Vec<String> = Vec::new();
-    if let Some(url) = &opts.policy_url {
-        denyx_args.push("--policy-url".to_string());
-        denyx_args.push(url.clone());
-    } else {
+    if opts.policy_url.is_none() {
         denyx_args.push("--policy".to_string());
         denyx_args.push(opts.policy_path.display().to_string());
     }
-    if let Some(url) = &opts.audit_url {
-        denyx_args.push("--audit-url".to_string());
-        denyx_args.push(url.clone());
-    } else {
+    if opts.audit_url.is_none() {
         denyx_args.push("--audit-log".to_string());
         denyx_args.push(opts.audit_log_path.display().to_string());
     }
@@ -218,6 +214,17 @@ pub fn build_command_and_args(opts: &Opts) -> (String, Vec<String>) {
     }
 }
 
+pub fn control_env(opts: &Opts) -> std::collections::BTreeMap<&'static str, &str> {
+    let mut vars = std::collections::BTreeMap::new();
+    if let Some(url) = opts.policy_url.as_deref() {
+        vars.insert("DENYX_POLICY_URL", url);
+    }
+    if let Some(url) = opts.audit_url.as_deref() {
+        vars.insert("DENYX_AUDIT_URL", url);
+    }
+    vars
+}
+
 /// Generate the Claude Code MCP server entry as the body of a fresh
 /// `.mcp.json`. Always wraps the denyx server under `mcpServers.denyx`.
 pub fn claude_mcp(opts: &Opts) -> Value {
@@ -227,6 +234,7 @@ pub fn claude_mcp(opts: &Opts) -> Value {
             "denyx": {
                 "command": cmd,
                 "args": args,
+                "env": control_env(opts),
             }
         }
     })
@@ -342,6 +350,7 @@ pub fn opencode_config(_policy: &Policy, opts: &Opts) -> Value {
             "denyx": {
                 "type": "local",
                 "command": command_array,
+                "environment": control_env(opts),
                 "enabled": true,
             }
         }
@@ -385,6 +394,7 @@ pub fn copilot_workspace_settings(opts: &Opts) -> Value {
             "denyx": {
                 "command": cmd,
                 "args": args,
+                "env": control_env(opts),
             }
         }
     })
@@ -436,6 +446,7 @@ pub fn continue_config(_policy: &Policy, opts: &Opts) -> Value {
                 "name": "denyx",
                 "command": command_array[0].clone(),
                 "args": command_array[1..].to_vec(),
+                "env": control_env(opts),
             }
         ],
         "tools": []
@@ -481,6 +492,7 @@ pub fn cline_instructions(opts: &Opts) -> String {
             "denyx": {
                 "command": cmd,
                 "args": args,
+                "env": control_env(opts),
                 "disabled": false
             }
         }
@@ -927,64 +939,23 @@ write_allow = ["src/**", "/tmp/**", "~/.cache/myproj/**"]
     }
 
     #[test]
-    fn policy_url_replaces_policy_path_in_args() {
-        let mut o = opts_native();
-        o.policy_url = Some("https://denyx.example.com/policy".to_string());
-        let (cmd, args) = build_command_and_args(&o);
-        assert_eq!(cmd, "denyx-mcp");
-        assert!(
-            args.iter().any(|a| a == "--policy-url"),
-            "expected --policy-url in args: {args:?}"
-        );
-        assert!(
-            !args.iter().any(|a| a == "--policy"),
-            "should NOT carry --policy when --policy-url is set: {args:?}"
-        );
-        assert!(args.contains(&"https://denyx.example.com/policy".to_string()));
-    }
-
-    #[test]
-    fn audit_url_replaces_audit_log_in_args() {
-        let mut o = opts_native();
-        o.audit_url = Some("https://denyx.example.com/audit".to_string());
-        let (_cmd, args) = build_command_and_args(&o);
-        assert!(
-            args.iter().any(|a| a == "--audit-url"),
-            "expected --audit-url in args: {args:?}"
-        );
-        assert!(
-            !args.iter().any(|a| a == "--audit-log"),
-            "should NOT carry --audit-log when --audit-url is set: {args:?}"
-        );
-        assert!(args.contains(&"https://denyx.example.com/audit".to_string()));
-    }
-
-    #[test]
-    fn policy_and_audit_urls_can_be_set_independently() {
-        let mut o = opts_native();
-        o.policy_url = Some("https://srv/policy".to_string());
-        // audit_url left as None — local audit + remote policy
-        let (_cmd, args) = build_command_and_args(&o);
-        assert!(args.iter().any(|a| a == "--policy-url"));
-        assert!(args.iter().any(|a| a == "--audit-log"));
-        assert!(!args.iter().any(|a| a == "--policy"));
-        assert!(!args.iter().any(|a| a == "--audit-url"));
-    }
-
-    #[test]
-    fn url_mode_works_through_lima_wrapper() {
-        let mut o = opts_lima();
-        o.policy_url = Some("https://srv/policy".to_string());
-        o.audit_url = Some("https://srv/audit".to_string());
-        let (cmd, args) = build_command_and_args(&o);
-        assert_eq!(cmd, "limactl");
-        // limactl shell <vm> denyx-mcp ... — denyx-mcp is at index 2,
-        // then the URL flags.
-        assert_eq!(args[0], "shell");
-        assert_eq!(args[1], "denyx");
-        assert_eq!(args[2], "denyx-mcp");
-        assert!(args.iter().any(|a| a == "--policy-url"));
-        assert!(args.iter().any(|a| a == "--audit-url"));
+    fn remote_destinations_replace_only_their_own_local_flags() {
+        for policy in [None, Some("https://srv/policy")] {
+            for audit in [None, Some("https://srv/audit")] {
+                let mut o = opts_native();
+                o.policy_url = policy.map(String::from);
+                o.audit_url = audit.map(String::from);
+                let (_, args) = build_command_and_args(&o);
+                let vars = control_env(&o);
+                assert_eq!(vars.get("DENYX_POLICY_URL").copied(), policy);
+                assert_eq!(vars.get("DENYX_AUDIT_URL").copied(), audit);
+                assert_eq!(args.iter().any(|a| a == "--policy"), policy.is_none());
+                assert_eq!(args.iter().any(|a| a == "--audit-log"), audit.is_none());
+                assert!(!args
+                    .iter()
+                    .any(|a| a.contains("https://") || a.ends_with("-url")));
+            }
+        }
     }
 
     #[test]

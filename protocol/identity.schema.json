@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Denyx 2.1 identity",
+  "type": "object",
+  "required": [
+    "client_id",
+    "organization",
+    "project",
+    "machine",
+    "harness",
+    "protocol"
+  ],
+  "properties": {
+    "client_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "organization": {
+      "type": "string",
+      "minLength": 1
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1
+    },
+    "machine": {
+      "type": "string",
+      "minLength": 1
+    },
+    "harness": {
+      "type": "string",
+      "minLength": 1
+    },
+    "protocol": {
+      "const": "2.1"
+    },
+    "managed": {
+      "type": "boolean"
+    }
+  }
+}

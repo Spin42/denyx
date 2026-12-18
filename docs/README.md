@@ -1,5 +1,9 @@
 # Denyx Documentation
 
+Start with [opt-in profiles, native observation and shared CLI/MCP policy](onboarding.md).
+
+See the [2026-12-16 hardening review](hardening-review.md) for subsequent Round 5 changes, regression limits and local harness measurements.
+
 Denyx is a **safe-by-design local tooling layer for agentic AI** — a
 Rust runtime that runs agent code under a TOML-declared policy that
 the operator (not the model) controls. It embeds Starlark (Python's
@@ -41,7 +45,7 @@ The index below lists everything in both groups in one place.
 | 08 | [quickstart](08-quickstart.md)                                     | A 5-minute walkthrough — generate a policy, run a script, watch the audit log. |
 | 09 | [claude-code](09-claude-code.md)                                   | Wire `denyx-mcp` into Claude Code. Two integration shapes. |
 | 10 | [opencode](10-opencode.md)                                         | Same for opencode. |
-| 11 | [denyx-for-teams](11-denyx-for-teams.md)                           | The team-deployment shape: one policy + one audit trail across many developers, via a central server. Philosophy, trade-offs of every shape, rollout stages. |
+| 11 | [denyx-for-teams](11-denyx-for-teams.md)                           | The team-deployment shape: one policy + one audit trail across many developers, via a central server. Self-hosted demo, policy publication, search and queued delivery. |
 | 12 | [local-executor](12-local-executor.md)                             | The full agentic stack: cloud orchestrator → local 7B executor → Denyx runtime. The architecture the eval harness measures. |
 | 13 | [running-examples](13-running-examples.md)                         | Reproduction guide for the three eval harnesses (single-step, 36-task multi-step, Sonnet/Opus orchestrated). Read this to confirm the headline numbers on your own machine. |
 | 14 | [other-hosts](14-other-hosts.md)                                   | Setup guide for VSCode (GitHub Copilot agent mode, Continue, Cline) and Cursor. **Not thoroughly tested** — MCP wiring should work universally; the host-side lockdown varies and is incomplete for some hosts. |
@@ -54,7 +58,7 @@ The index below lists everything in both groups in one place.
 | [host-config](host-config.md)                                | Full flag reference for `denyx host-config`. Per-host wiring matrix, sandbox modes, merge-vs-replace semantics, team-mode flags, lockdown-only mode. |
 | [doctor](doctor.md)                                          | Full flag reference for `denyx-mcp doctor` and `denyx-local-mcp doctor`. Scan vs targeted modes, exit codes, common findings table. |
 | [agent-policy-spec](agent-policy-spec.md)                    | Portable spec for the policy format, **v1.0.0**. Tool-agnostic — consumable by any agentic system. Use this if you're implementing the policy format in a non-Denyx runtime. |
-| [server-protocol](server-protocol.md)                        | The HTTP wire spec a policy/audit server must implement, **v1**. Two endpoints, bearer auth, status-code semantics, conformance test vectors. Read after `11-denyx-for-teams`. |
+| [server-protocol](server-protocol.md)                        | The HTTP wire spec a policy/audit server must implement, **v2**. Two endpoints, bearer auth, event IDs and replay semantics. Read after `11-denyx-for-teams`. |
 | [claude-code-permission-tests](claude-code-permission-tests.md) | Empirical test recipe verifying that Claude Code's built-in tools respect the project-local deny list, and that v2 additions (`Agent`, `Task*`, `Cron*`, …) inherit permissions rather than create independent bypass paths. Re-run after Claude Code version bumps. |
 | [security-audit](security-audit.md)                          | The 16-surface bypass-assessment writeup that triggered the recent security work. Findings + fixes + verified-safe surfaces. |
 | [security-pentest-report](security-pentest-report.md)        | Round 1 (2026-05-06): AI-driven (Sonnet + Opus) penetration test against the local-only IFC layer. Findings categorised Critical/High/Medium/Low, mitigations, closure verification. |

@@ -12,30 +12,47 @@ readme = "README.md"
 keywords = ["security", "ai-agent", "starlark", "sandbox", "embedding"]
 categories = ["development-tools"]
 
+[features]
+default = ["runtime"]
+runtime = [
+    "dep:wasmtime",
+    "dep:wasmtime-wasi",
+    "dep:denyx-runtime-starlark",
+    "dep:starlark",
+    "dep:starlark_syntax",
+    "dep:allocative",
+    "dep:seccompiler",
+    "dep:libc",
+    "dep:rustix",
+    "dep:windows-sys",
+    "dep:landlock",
+]
+
 [dependencies]
 denyx-policy.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true
+toml.workspace = true
+fs2 = "0.4"
+tempfile = "3"
+getrandom = "0.2"
+rustls = {version="0.23.49",default-features=false,features=["std","ring","tls12"]}
+ring = "0.17"
 serde_json.workspace = true
-chrono.workspace = true
-starlark.workspace = true
-starlark_syntax.workspace = true
-allocative.workspace = true
+jiff.workspace = true
+starlark = { workspace = true, optional = true }
+starlark_syntax = { workspace = true, optional = true }
+allocative = { workspace = true, optional = true }
 ureq.workspace = true
 sha2.workspace = true
 url.workspace = true
 
-# Wasm-sandbox path — parallel WasmRunner introduced in Phase 4 of the
-# wasmtime-sandbox migration. The pre-built Starlark interpreter ships
-# as a byte slice via denyx-runtime-starlark; wasmtime + wasmtime-wasi
-# load it, provide WASI preview1, and dispatch denyx::host_* imports
-# back through the existing Policy/Audit/Confirm machinery. The in-
-# process Runner (above deps) remains the default until Phase 5 flips
-# the call site in denyx-cli.
-wasmtime.workspace = true
-wasmtime-wasi.workspace = true
-denyx-runtime-starlark.workspace = true
+# Default CLI/MCP runtime. The guest calls the shared host effects
+# through Wasmtime imports. Native Starlark remains available.
+wasmtime = { workspace = true, optional = true }
+wasmtime-wasi = { workspace = true, optional = true }
+denyx-runtime-starlark = { workspace = true, optional = true }
 
 # Landlock (Linux 5.13+ LSM) subprocess sandboxing — Linux-only, so
 # it's a target-specific dependency rather than a cargo feature: it
@@ -43,6 +60,12 @@ denyx-runtime-starlark.workspace = true
 # needed. See crates/host/src/landlock_sandbox.rs and
 # docs/landlock-evaluation.md.
 [target.'cfg(target_os = "linux")'.dependencies]
-landlock.workspace = true
-seccompiler.workspace = true
-libc.workspace = true
+landlock = { workspace = true, optional = true }
+seccompiler = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+rustix = { optional = true, version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { optional = true, version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes"] }

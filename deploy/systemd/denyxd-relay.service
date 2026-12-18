@@ -1,0 +1,31 @@
+[Unit]
+Description=Denyx managed service
+After=network.target
+
+[Service]
+User=denyxd
+Group=denyxd
+EnvironmentFile=/etc/denyx/service.env
+Environment=DENYX_TEAM_FILE=/etc/denyx/client.json
+Environment=DENYX_AUDIT_SPOOL=/var/lib/denyxd/queue
+Environment=DENYX_AUDIT_FAILURE=block
+StateDirectory=denyxd
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+ExecStart=/usr/local/bin/denyx audit replay --watch
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

@@ -31,6 +31,14 @@ scripts (`for _ in range(10**9): pass` runs forever within
 the sandbox additionally contains any future starlark-rust interpreter
 bugs to the wasm boundary instead of the whole host process.
 
+Both adapters now use `crates/host/src/effects.rs` for authorization,
+confirmation, execution, audit and data handling. The Wasm request sets
+`discard_result` because the runner returns printed lines. The guest
+skips formatting the final expression and replaces oversized error
+responses with a short diagnostic of the same kind. The 64 KiB WASI
+response pipe does not bound other allocations. Rebuild the guest with
+`bash scripts/build-runtime-starlark.sh` after interpreter changes.
+
 ## Architecture
 
 Two new crates land alongside the existing ones:
@@ -133,7 +141,7 @@ real new attack surface. Honest accounting of what changes:
 
 | Surface | Notes |
 |---------|-------|
-| **wasmtime as a runtime dependency** | ~60 transitive crates that didn't exist in the in-process build. wasmtime is widely used, security-audited, and the BCA bug-bounty surface, but it is not bug-free — past CVEs have hit SIMD bounds checks, JIT codegen, and the WASI implementation. denyx pins to the published `wasmtime = "44"` major and updates explicitly. |
+| **wasmtime as a runtime dependency** | ~60 transitive crates that didn't exist in the in-process build. wasmtime is widely used, security-audited, and the BCA bug-bounty surface, but it is not bug-free — past CVEs have hit SIMD bounds checks, JIT codegen, and the WASI implementation. denyx pins to the published `wasmtime = "48.0.11"` major and updates explicitly. |
 | **AOT `.cwasm` loaded via `unsafe Module::deserialize`** | The cwasm bytes are produced at build time by `denyx-runtime-starlark`'s `build.rs` from the in-tree `.wasm`. Trust model: same as `include_bytes!` of any other artifact built from our own source. NOT loaded from external sources at runtime, NOT cached in a writable path. The `unsafe` reflects wasmtime's API contract — it trusts the producer of the bytes to be wasmtime itself — not a runtime trust decision about external input. |
 | **JSON wire-protocol parsing** | `WasmRunner::run` parses the interpreter's stdout as JSON to get the `Response` (status / result / error). A bug in serde_json's deserialization of attacker-controlled bytes is a known class of CVE, though serde_json has held up well in practice. The response shape is small and well-defined; the guest produces it from a controlled emitter, not from user input. |
 | **Linear memory boundary handling** | Every host import that crosses the wasm boundary uses `(ptr, len)` pairs into the guest's linear memory. The wasmtime `Memory::read` / `Memory::write` API does bounds-checking, so a malformed `len` from the guest gets a typed error rather than a host out-of-bounds read. Off-by-one bugs in host closures would still surface as wasmtime errors, not silent memory corruption. |

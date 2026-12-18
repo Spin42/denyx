@@ -1,5 +1,7 @@
 # Denyx and the agent-safety landscape
 
+See the [2026-12-16 hardening review](hardening-review.md) for subsequent Round 5 changes, regression limits and local harness measurements.
+
 > ← [Back to docs README](README.md)
 
 This page exists because evaluating Denyx without knowing the field is

@@ -3,25 +3,41 @@
 [![CI](https://github.com/Spin42/denyx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Spin42/denyx/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/Spin42/denyx/branch/main/graph/badge.svg)](https://codecov.io/gh/Spin42/denyx)
 
-**A policy file that decides what your AI coding agent can touch.**
+**Observe agent tool requests, review a policy, then decide where to enforce it.**
 
-Denyx lets an AI coding agent work in your project while a policy you wrote
-decides which files it may read or write, which websites it may contact,
-which commands it may run and which environment variables it may see. Every
-such action goes through Denyx, which checks it against the policy before
-it happens. Anything the policy does not allow is refused, whatever the
-model was told and whatever it believes.
-
-It works with [Claude Code](https://github.com/anthropics/claude-code),
-[opencode](https://opencode.ai) and other MCP-aware coding tools (GitHub
-Copilot's agent mode, Cursor, [Continue](https://continue.dev),
-[Cline](https://cline.bot)), or on its own from the command line.
+Denyx can monitor native Claude Code requests through a project hook.
+It also runs Starlark scripts under a capability policy via the CLI or MCP.
+Only operations routed through these interfaces are visible to Denyx.
 
 > ⚠ **Pre-1.0, mostly AI-written, no human security review yet.** Five
 > automated pentest rounds have found real bugs, including critical ones,
 > and their reports list what was fixed and what is still open. Use it for
 > personal projects and contained environments, not yet for unattended work
 > against production credentials. [Full status →](#status--honest-disclosures)
+
+## Start with observation
+
+From this checkout, install the lightweight CLI with
+`cargo install --locked --path crates/cli --no-default-features`.
+In a trusted project on a POSIX host, run the following.
+
+```sh
+denyx init
+denyx connect claude
+denyx status
+# Restart Claude Code, check /hooks and try a file read.
+denyx history
+```
+
+Observe records submitted attempts locally without evaluating policy.
+Run `denyx feature enable policy` to see which calls would be denied.
+Review `policy.toml` before using `denyx profile switch protect`.
+Run `denyx disconnect claude` to remove the generated hook.
+The [Linux managed worker](docs/managed-workstation.md) supports centralized policy enforcement. The management service and dashboard are private projects.
+
+See the [team client guide](docs/11-denyx-for-teams.md) and [producer protocol](docs/server-protocol.md) for shared policy and audit delivery.
+The [onboarding guide](docs/onboarding.md) covers independent auditing,
+reporting, existing policies and the full runtime.
 
 ## See the difference
 
@@ -121,13 +137,14 @@ adds something the host's permissions can't:
   `permission` block — the same source of truth for both, and any other
   MCP-aware host you choose to wire in. Full flag reference at
   [docs/host-config.md](docs/host-config.md).
-- **Centralised policy + tamper-evident audit.** Optional team mode fetches
-  the active policy from a URL at startup and POSTs every capability call
-  to an audit endpoint. Audit lines are SHA-256-chained, so in-place
-  tampering or a mid-log deletion is detectable with `denyx audit verify`
-  (tail truncation needs `--min-seq` plus an external record of the
-  expected length — see [the threat model](docs/04-security-threat-model.md)).
-  Neither host has this; their settings are per-machine.
+- **[Shared policy and centralized audit](docs/11-denyx-for-teams.md).**
+  Select a remote policy independently of reporting. The self-hosted
+  PostgreSQL service supports policy history, rollback and event search.
+  MCP reports tool requests, results and runtime effects. Native hooks
+  report attempts. Direct delivery can lose events. A separate relay
+  can retry events from an operator-protected disk queue.
+  See the [2.1 producer contract](docs/server-protocol.md) for enrollment,
+  signed policy, coverage and checks for independent services.
 - **MCP tool poisoning prevention.** In the local-executor architecture,
   third-party MCP tool descriptions never enter either model's context.
   The cloud model is offered exactly one tool (`delegate_to_local`); the
@@ -203,7 +220,7 @@ JSON Lines record you can later verify with `denyx audit verify`.
 
 ## Prerequisites
 
-**Required:** a **Rust toolchain 1.80+** for `cargo install denyx-cli denyx-mcp`
+**Required:** a **Rust toolchain 1.95+** for `cargo install denyx-cli denyx-mcp`
 (or to build from source).
 
 **One way to use Denyx — pick one or more:**
@@ -345,7 +362,7 @@ Useful entry points, in roughly the order you'll need them:
   policy + centralised audit log across many developers, via a small HTTP
   server. The wire spec it has to implement is in
   [docs/server-protocol.md](docs/server-protocol.md) (two endpoints,
-  bearer auth, conformance test vectors).
+  bearer auth, identity and delivery semantics).
 
 ## Diagnosing your setup
 

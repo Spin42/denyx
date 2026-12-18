@@ -17,7 +17,8 @@ pub const SECURE_DEFAULTS: &str = r#"
 # Universal denies that apply to any agent run, regardless of project
 # stack. Inherits well-known credential paths, dangerous shell commands,
 # secret env var names, and the cloud metadata IP. User files extend
-# (concat) these lists; they cannot remove preset entries.
+# (concat) these lists; an explicit !entry removes a matching preset entry.
+# Reserved runtime variables and the Linux procfs restriction remain enforced.
 
 requires_approval = [
     "fs.delete",
@@ -58,6 +59,10 @@ deny = [
     "**/.claude/agents/**",
     "**/.claude/skills/**",
     "**/.claude/hooks/**",
+    "**/.codex/**",
+    "**/.hermes/**",
+    "~/.codex/config.toml",
+    "~/.hermes/config.yaml",
     "~/.claude/settings*.json",
     "~/.claude/CLAUDE.md",
     "~/.claude.json",

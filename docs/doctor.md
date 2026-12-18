@@ -93,8 +93,12 @@ derivable from the policy alone. **It never makes policy decisions.**
 |---|---|
 | `.denyx/` audit dir missing | `mkdir -p .denyx/` |
 | `.gitignore` missing `.denyx/` line | append `.denyx/` |
-| Stale sandbox stanza in `.claude/settings.json` | re-emit from the current policy via `host-config --existing replace` |
+| Stale sandbox stanza in `.claude/settings.json` | re-emit from the current policy via `host-config --existing merge --no-mcp` |
 | Missing or partial built-in deny list in `.claude/settings.json` / `opencode.json` | re-emit the deny list from the current policy |
+
+Repair preserves the MCP route and takes host rules from local policy.
+Merging may retain older grants. Review removals manually. A clean report
+does not establish the active remote revision or audit delivery.
 
 Issues that require **operator judgment** are **never** auto-fixed:
 
@@ -326,7 +330,7 @@ models / embed round-trip. Useful when:
 
 `denyx-mcp` and `denyx-local-mcp` run the same cross-cutting
 consistency check on **every startup**, against the freshly-loaded
-policy (whether from `--policy <file>` or `--policy-url <url>`). If
+policy. For `denyx-mcp`, this includes a selected remote policy. If
 any `Critical`-severity issues are found, the MCP server enters
 **blocked mode** instead of starting normally.
 

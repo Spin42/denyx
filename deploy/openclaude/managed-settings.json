@@ -1,0 +1,23 @@
+{
+  "allowManagedHooksOnly": true,
+  "allowManagedPermissionRulesOnly": true,
+  "allowManagedMcpServersOnly": true,
+  "allowedMcpServers": [{ "serverCommand": ["/usr/local/bin/denyx", "team", "connect"] }],
+  "strictKnownMarketplaces": [],
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "disableBypassPermissionsMode": "disable",
+    "allow": ["mcp__denyx__denyx_run"],
+    "deny": ["Bash", "Read", "Write", "Edit", "NotebookEdit", "Glob", "Grep", "WebFetch", "WebSearch", "Agent"]
+  },
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "*",
+      "hooks": [{
+        "type": "command",
+        "command": "/usr/local/bin/denyx team tool-gate openclaude",
+        "timeout": 5
+      }]
+    }]
+  }
+}

@@ -51,7 +51,7 @@ use std::time::Duration;
 use clap::Parser;
 use denyx_host::{
     AllowAllConfirm, AuditSink, ConfirmDecision, ConfirmHook, ConfirmRequest, DenyAllConfirm,
-    DenyxError, HttpAuditSink, JsonlAuditSink, RunOutcome, Runner, WasmRunner,
+    DenyxError, JsonlAuditSink, RunOutcome, Runner, WasmRunner,
 };
 
 /// Either runner — the legacy in-process [`Runner`] or the Phase 5
@@ -84,7 +84,8 @@ impl AnyRunner {
         }
     }
 }
-use denyx_policy::{Policy, PolicyFile};
+use denyx_host::provider::{self, Revision};
+use denyx_policy::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -122,10 +123,18 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Subcmd>,
 
-    /// Path to the policy TOML file. If omitted (and `--policy-url`
-    /// also omitted), falls back to the built-in `secure-defaults`
-    /// baseline (denies every effecting capability) and prints a
-    /// banner on stderr. Mutually exclusive with `--policy-url`.
+    /// Socket-activated service. Requires a managed identity, pinned online policy and blocking spool.
+    #[arg(long,conflicts_with_all=["config","policy","audit_log","no_wasm","confirm_mode"])]
+    managed: bool,
+    /// Explicit operator profile. Requires enforcement and uses its audit destinations.
+    #[arg(long,conflicts_with_all=["policy","audit_log","no_wasm","confirm_mode"])]
+    config: Option<PathBuf>,
+    /// Maximum age of a remote snapshot at dispatch. Zero fetches on each tool request.
+    #[arg(long,default_value_t=300,value_parser=clap::value_parser!(u64).range(0..=86400))]
+    policy_refresh_seconds: u64,
+
+    /// Local policy. Takes precedence over DENYX_POLICY_URL. With neither,
+    /// the built-in secure-defaults baseline denies all effects.
     #[arg(short, long)]
     policy: Option<PathBuf>,
 
@@ -255,69 +264,206 @@ fn main() -> anyhow::Result<()> {
             _ => 2,
         });
     }
+    denyx_host::team::initialize()?;
+    denyx_host::telemetry::mark_mcp();
     serve_main(parsed)
 }
 
-fn serve_main(cli_in: Cli) -> anyhow::Result<()> {
-    // Cascade-load Denyx control-plane config (the DENYX_AUTH_TOKEN,
-    // DENYX_POLICY_URL, DENYX_AUDIT_URL env vars) from dedicated
-    // dotenv files. Order: process env > per-user file > system file.
-    // Lives in dedicated files at well-known paths — NOT the project's
-    // own `.env`, which is for project secrets and is denied to the
-    // agent by `secure-defaults`. See `load_denyx_config_cascade`.
-    load_denyx_config_cascade();
+struct Destinations(Vec<Arc<dyn AuditSink>>);
+impl AuditSink for Destinations {
+    fn try_emit(&self, event: denyx_host::AuditEvent) -> anyhow::Result<()> {
+        let mut result = Ok(());
+        for sink in &self.0 {
+            result = result.and(sink.try_emit(event.clone()));
+        }
+        result
+    }
+    fn emit(&self, event: denyx_host::AuditEvent) {
+        for sink in &self.0 {
+            sink.emit(event.clone());
+        }
+    }
+}
 
-    let mut cli = cli_in;
-    cli.auth_token = std::env::var("DENYX_AUTH_TOKEN").ok();
-    cli.policy_url = std::env::var("DENYX_POLICY_URL").ok().or(cli.policy_url);
-    cli.audit_url = std::env::var("DENYX_AUDIT_URL").ok().or(cli.audit_url);
-    // Policy source: file > URL > built-in secure-defaults fallback.
-    // Clap's ArgGroup already enforced that file and URL aren't both
-    // set; here we just dispatch on which one (if either) is.
-    let policy = if let Some(url) = cli.policy_url.as_deref() {
-        fetch_policy_from_url(url, cli.auth_token.as_deref())?
+struct Session {
+    revision: Revision,
+    audit: Arc<dyn AuditSink>,
+    blocked_state: Option<denyx_host::startup_block::BlockedState>,
+    runner: Option<AnyRunner>,
+}
+fn build_session(
+    cli: &Cli,
+    setup: Option<&denyx_host::profile::Setup>,
+    confirm_hook: Arc<dyn ConfirmHook>,
+) -> anyhow::Result<Session> {
+    let mut revision = Revision::default();
+    let policy = if let Some(profile) = setup {
+        profile.execution_policy()?.clone()
     } else if let Some(path) = cli.policy.as_deref() {
         Policy::load(path).map_err(|e| anyhow::anyhow!("load policy {path:?}: {e:#}"))?
+    } else if let Some(url) = cli.policy_url.as_deref() {
+        let (policy, stamp) =
+            provider::fetch(url, cli.auth_token.as_deref(), &std::env::current_dir()?)?;
+        revision = stamp;
+        policy
     } else {
         eprintln!(
-            "denyx-mcp: no --policy or --policy-url provided; using built-in \
+            "denyx-mcp: no --policy or DENYX_POLICY_URL provided; using built-in \
 `secure-defaults` baseline. This denies every fs/net/subprocess/env capability — \
 every tool call will fail until you launch with --policy <project.toml> or \
---policy-url <https://policy-server/...>. See examples/policies/ for templates."
+set DENYX_POLICY_URL. See examples/policies/ for templates."
         );
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         Policy::secure_defaults_at(cwd)?
     };
-    // Audit sink: URL > file > stderr default. Print a startup
-    // banner so the operator can see where audit events are going —
-    // the alternative (silent stderr-by-default) makes the audit
-    // feature look broken when the host captures stderr into its own
-    // MCP-server log directory and mixes Denyx events with everything
-    // else's noise. Real bug reported by users: "the audit log
-    // wasn't created by the prompt." It was — to stderr — they just
-    // couldn't find it.
-    let audit: Arc<dyn AuditSink> = if let Some(url) = cli.audit_url.as_deref() {
-        eprintln!("denyx-mcp: audit -> POST {url}");
-        Arc::new(HttpAuditSink::new(url, cli.auth_token.as_deref()))
-    } else if let Some(path) = cli.audit_log.as_deref() {
-        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        policy
-            .guard_audit_log(&canon)
-            .map_err(|e| anyhow::anyhow!("audit-log path is reachable to the agent: {e}"))?;
-        eprintln!("denyx-mcp: audit -> file {}", canon.display());
-        Arc::new(JsonlAuditSink::file(path)?)
-    } else {
-        eprintln!(
-            "denyx-mcp: WARNING: neither --audit-log nor DENYX_AUDIT_URL set; \
-             audit events will be written to stderr — most MCP hosts capture stderr \
-             into their own log directory mixed with other servers' output, making \
-             Denyx events hard to find. Pass --audit-log <path> to capture them to \
-             a file (recommended: <project>/.denyx/audit.jsonl with .denyx/ in \
-             .gitignore), or set DENYX_AUDIT_URL=<url> for centralised audit."
+    if cli.managed {
+        anyhow::ensure!(
+            revision.verified && !revision.offline,
+            "managed worker requires a signed online release"
         );
-        Arc::new(JsonlAuditSink::stderr())
+        anyhow::ensure!(
+            policy.check_function("subprocess.exec").is_err(),
+            "managed worker refuses child process grants"
+        );
+    }
+    denyx_host::team::guard(&policy)?;
+    if setup.is_none() && revision.policy_source.is_empty() {
+        revision = Revision::local(
+            &policy,
+            if cli.policy.is_some() {
+                "local"
+            } else {
+                "builtin"
+            },
+        )?;
+    }
+    let audit: Arc<dyn AuditSink> = if let Some(profile) = setup {
+        revision = profile.revision.clone();
+        profile.sink()?
+    } else {
+        let mut sinks: Vec<Arc<dyn AuditSink>> = Vec::new();
+        if let Some(url) = cli.audit_url.as_deref() {
+            eprintln!("denyx-mcp: audit -> POST {url}");
+            sinks.push(Arc::new(denyx_host::delivery::Delivery::new(
+                url,
+                cli.auth_token.as_deref(),
+                Some(&policy),
+            )?));
+        }
+        if let Some(path) = cli.audit_log.as_deref() {
+            let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            policy
+                .guard_audit_log(&canon)
+                .map_err(|e| anyhow::anyhow!("audit-log path is reachable to the agent: {e}"))?;
+            eprintln!("denyx-mcp: audit -> file {}", canon.display());
+            sinks.push(Arc::new(JsonlAuditSink::file(path)?));
+        }
+        if sinks.is_empty() {
+            eprintln!("denyx-mcp: WARNING: neither --audit-log nor DENYX_AUDIT_URL set; audit events will be written to stderr");
+            sinks.push(Arc::new(JsonlAuditSink::stderr()));
+        }
+        revision.clone().wrap(Arc::new(Destinations(sinks)))
+    };
+    // Cross-cutting consistency check on the freshly-loaded policy
+    // against the project's host configs. Critical-severity issues
+    // put the server into BLOCKED mode: it stays alive (so the host
+    // doesn't see a crashed process) but advertises only the
+    // `denyx_blocked` tool whose description tells the agent to
+    // surface the situation to the user. See `blocked.rs`.
+    //
+    // First-run guard lives inside `denyx_host::startup_block::compute`: when no
+    // host-config files are present, there's nothing to be
+    // inconsistent with, so the check is skipped. That keeps the
+    // very first `denyx-mcp` startup before `denyx host-config` has
+    // been run from locking itself out.
+    let project_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let diagnosis = denyx_host::project_diagnosis::diagnose(&project_root);
+    let blocked_state = denyx_host::startup_block::compute(&policy, &diagnosis);
+    if let Some(ref state) = blocked_state {
+        eprint!("{}", state.stderr_banner);
+    }
+
+    // Build the runner only when not blocked. In blocked mode we
+    // never dispatch a real tool call, so there's no point owning
+    // a `Runner` we can't use.
+    if cli.use_wasm {
+        eprintln!(
+            "denyx-mcp: --use-wasm is a no-op as of v0.4.0; the wasm sandbox is the default. Pass --no-wasm to select the legacy in-process runner."
+        );
+    }
+    let runner = if blocked_state.is_none() {
+        if cli.no_wasm {
+            Some(AnyRunner::InProcess(
+                Runner::new(policy)
+                    .with_audit(audit.clone())
+                    .with_confirm_hook(confirm_hook),
+            ))
+        } else {
+            Some(AnyRunner::Wasm(
+                WasmRunner::new(policy)
+                    .with_audit(audit.clone())
+                    .with_confirm_hook(confirm_hook),
+            ))
+        }
+    } else {
+        None
     };
 
+    if blocked_state.is_none() {
+        revision.acknowledge()?;
+    }
+    Ok(Session {
+        revision,
+        audit,
+        blocked_state,
+        runner,
+    })
+}
+
+fn serve_main(cli_in: Cli) -> anyhow::Result<()> {
+    let mut cli = cli_in;
+    anyhow::ensure!(
+        cli.managed == denyx_host::team::identity().is_some_and(|i| i.managed),
+        "managed enrollment and --managed must match"
+    );
+    if cli.managed {
+        anyhow::ensure!(
+            std::env::var_os("DENYX_POLICY_KEY").is_some()
+                && std::env::var_os("DENYX_AUDIT_SPOOL").is_some()
+                && denyx_host::delivery::blocking()?,
+            "managed worker requires policy key and blocking audit spool"
+        );
+        anyhow::ensure!(
+            std::env::var_os("DENYX_OFFLINE_SECONDS").is_none(),
+            "managed worker requires online policy"
+        );
+        cli.confirm_mode = ConfirmModeArg::AutoDeny;
+        cli.policy_refresh_seconds = 0;
+    }
+    use denyx_host::profile::{self, Feature};
+    let config = cli.config.as_deref().map(profile::read).transpose()?;
+    if let Some(profile) = &config {
+        if !profile.enabled(Feature::Approval) {
+            cli.confirm_mode = ConfirmModeArg::AutoDeny;
+        }
+    } else {
+        // Cascade-load Denyx control-plane config (the DENYX_AUTH_TOKEN,
+        // DENYX_POLICY_URL, DENYX_AUDIT_URL env vars) from dedicated
+        // dotenv files. Order: process env > per-user file > system file.
+        // Lives in dedicated files at well-known paths — NOT the project's
+        // own `.env`, which is for project secrets and is denied to the
+        // agent by `secure-defaults`. See `load_denyx_config_cascade`.
+        if denyx_host::team::identity().is_none() {
+            load_denyx_config_cascade();
+        }
+
+        cli.auth_token = denyx_host::team::token();
+        cli.policy_url = denyx_host::team::endpoint("policy").ok().or(cli.policy_url);
+        cli.audit_url = denyx_host::team::endpoint("audit").ok().or(cli.audit_url);
+        if let Some(url) = cli.audit_url.as_deref() {
+            denyx_host::audit::validate_control_endpoint(url, cli.auth_token.is_some())?;
+        }
+    }
     // Shared stdout. The main dispatch loop and the elicitation hook
     // both write to it; the mutex serialises lines so two concurrent
     // writes can't interleave mid-message.
@@ -363,64 +509,116 @@ every tool call will fail until you launch with --policy <project.toml> or \
         }),
     };
 
-    // Cross-cutting consistency check on the freshly-loaded policy
-    // against the project's host configs. Critical-severity issues
-    // put the server into BLOCKED mode: it stays alive (so the host
-    // doesn't see a crashed process) but advertises only the
-    // `denyx_blocked` tool whose description tells the agent to
-    // surface the situation to the user. See `blocked.rs`.
-    //
-    // First-run guard lives inside `denyx_host::startup_block::compute`: when no
-    // host-config files are present, there's nothing to be
-    // inconsistent with, so the check is skipped. That keeps the
-    // very first `denyx-mcp` startup before `denyx host-config` has
-    // been run from locking itself out.
-    let project_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let diagnosis = denyx_host::project_diagnosis::diagnose(&project_root);
-    let blocked_state = denyx_host::startup_block::compute(&policy, &diagnosis);
-    if let Some(ref state) = blocked_state {
-        eprint!("{}", state.stderr_banner);
-    }
-
-    // Build the runner only when not blocked. In blocked mode we
-    // never dispatch a real tool call, so there's no point owning
-    // a `Runner` we can't use.
-    if cli.use_wasm {
-        eprintln!(
-            "denyx-mcp: --use-wasm is a no-op as of v0.4.0; the wasm sandbox is the default. Pass --no-wasm to select the legacy in-process runner."
-        );
-    }
-    let runner = if blocked_state.is_none() {
-        if cli.no_wasm {
-            Some(AnyRunner::InProcess(
-                Runner::new(policy)
-                    .with_audit(audit)
-                    .with_confirm_hook(confirm_hook),
-            ))
-        } else {
-            Some(AnyRunner::Wasm(
-                WasmRunner::new(policy)
-                    .with_audit(audit)
-                    .with_confirm_hook(confirm_hook),
-            ))
-        }
-    } else {
-        // Audit + confirm machinery isn't reachable in blocked mode;
-        // explicitly drop them so any background threads or open
-        // sinks shut down cleanly.
-        drop(audit);
-        drop(confirm_hook);
-        None
+    let remote = config
+        .as_ref()
+        .map_or(cli.policy.is_none() && cli.policy_url.is_some(), |c| {
+            c.remote_policy
+        });
+    let load = || -> anyhow::Result<Session> {
+        let setup = cli
+            .config
+            .as_deref()
+            .zip(config.as_ref())
+            .map(|(path, c)| profile::Setup::resolve(path, c.clone()))
+            .transpose()?;
+        build_session(&cli, setup.as_ref(), confirm_hook.clone())
     };
+    let mut session = load()?;
+    let mut loaded = std::time::Instant::now();
 
-    let mut counter: u64 = 0;
     while let Ok(value) = req_rx.recv() {
         let resp = match serde_json::from_value::<Request>(value) {
-            Ok(req) => match (&blocked_state, runner.as_ref()) {
-                (Some(state), _) => handle_blocked(state, req),
-                (None, Some(r)) => handle(r, &mut counter, &elicit_supported, req),
-                (None, None) => unreachable!("runner is Some when not blocked"),
-            },
+            Ok(req) => {
+                let due = remote
+                    && matches!(req.method.as_str(), "tools/list" | "tools/call")
+                    && (session.revision.expired()
+                        || loaded.elapsed() >= Duration::from_secs(cli.policy_refresh_seconds));
+                let refresh = if due {
+                    load().map(|next| {
+                        session = next;
+                        loaded = std::time::Instant::now();
+                    })
+                } else {
+                    Ok(())
+                };
+                let unavailable = refresh.is_err();
+                let start = std::time::Instant::now();
+                let arguments = req.params.get("arguments").cloned().unwrap_or_default();
+                let record = |task: &str, label: &str, outcome: Option<&str>| {
+                    let mut event = denyx_host::AuditEvent::tool(task, label, outcome);
+                    if outcome.is_some() {
+                        event.elapsed(start);
+                    } else {
+                        event.describe(&arguments);
+                    }
+                    if unavailable {
+                        event.meta.revision.policy_source = "unavailable".into();
+                    }
+                    denyx_host::delivery::admit(session.audit.try_emit(event))
+                };
+                let tool = (req.method == "tools/call").then(|| {
+                    // Unknown names may contain arbitrary user-provided data.
+                    let name = req.params["name"].as_str().unwrap_or("");
+                    let label = if tool_definitions()
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|d| d["name"] == name)
+                    {
+                        name
+                    } else {
+                        "unmapped"
+                    };
+                    let task = format!("mcp-{}", denyx_host::audit::new_id());
+                    let admitted = record(&task, label, None);
+                    (task, label.to_string(), admitted)
+                });
+                let response = if let Some((_, _, Err(e))) = &tool {
+                    eprintln!("AUDIT GAP: {e}");
+                    tool_error_response(req.id, &DenyxError::Policy("audit unavailable".into()))
+                } else if let Err(e) = refresh {
+                    eprintln!("denyx policy refresh failed: {e}");
+                    if req.method == "tools/call" {
+                        tool_error_response(
+                            req.id,
+                            &DenyxError::Policy("remote policy unavailable".into()),
+                        )
+                    } else {
+                        Response::error(req.id, -32603, "remote policy unavailable".into(), None)
+                    }
+                } else {
+                    match (&session.blocked_state, session.runner.as_ref()) {
+                        (Some(state), _) => handle_blocked(state, req),
+                        (None, Some(r)) => handle(
+                            r,
+                            tool.as_ref().map(|t| t.0.as_str()),
+                            &elicit_supported,
+                            req,
+                        ),
+                        (None, None) => unreachable!("runner is Some when not blocked"),
+                    }
+                };
+                if let Some((task, label, admitted)) = tool {
+                    let result = response.result.as_ref();
+                    let outcome = if admitted.is_err() {
+                        "audit_unavailable"
+                    } else if unavailable {
+                        "policy_unavailable"
+                    } else if let Some(kind) = result.and_then(|r| r["denyx_error_kind"].as_str()) {
+                        kind
+                    } else if response.error.is_some()
+                        || result.is_some_and(|r| r["isError"] == true)
+                    {
+                        "other"
+                    } else {
+                        "success"
+                    };
+                    if let Err(e) = record(&task, &label, Some(outcome)) {
+                        eprintln!("AUDIT GAP: {e}");
+                    }
+                }
+                response
+            }
             Err(e) => Response::error(Value::Null, -32700, format!("parse error: {e}"), None),
         };
         let line = serde_json::to_string(&resp)?;
@@ -567,89 +765,6 @@ fn load_dotenv_into_env(path: &std::path::Path) -> std::io::Result<usize> {
     Ok(count)
 }
 
-/// Fetch a policy from an HTTP(S) URL at startup. The response body
-/// is parsed as TOML via the same `PolicyFile::from_toml_str` path
-/// the file-loaded policy uses; inheritance (`inherits = "..."`) is
-/// resolved before building the runtime `Policy`. The policy root
-/// for relative-pattern resolution is the cwd the agent was launched
-/// from — the same convention `Policy::load` uses for relative paths
-/// in a file-loaded policy.
-///
-/// Fail-closed on every non-success: 404 / 401 / 403 / 5xx / network
-/// error / parse error / empty body all surface as Err and the
-/// caller (`main`) exits with a clear error before any tool call is
-/// accepted. There is no on-disk cache: the policy is re-fetched on
-/// every denyx-mcp startup. This is intentional — the only
-/// tamper-resistant strategy at MVP is "no local artefact to
-/// tamper with."
-///
-/// Timeout is 5 seconds total. Generous enough for a slow corporate
-/// network on the policy server's first morning hit; not so long
-/// the developer waits forever on a misconfigured URL.
-fn fetch_policy_from_url(url: &str, auth_token: Option<&str>) -> anyhow::Result<Policy> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(5))
-        .redirects(0) // a redirect from a corp policy URL is a config error, not a feature
-        .build();
-    let mut req = agent.get(url);
-    if let Some(t) = auth_token {
-        req = req.set("Authorization", &format!("Bearer {t}"));
-    }
-    let resp = match req.call() {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, r)) => {
-            let body = r.into_string().unwrap_or_default();
-            let snippet: String = body.chars().take(200).collect();
-            anyhow::bail!(
-                "policy fetch from {url} returned HTTP {code}. Server said: {snippet:?}. \
-                 Check that the URL is correct, the bearer token is valid, and the server \
-                 has a policy assigned for this machine/project."
-            );
-        }
-        Err(e) => {
-            anyhow::bail!(
-                "policy fetch from {url} failed: {e}. Check network connectivity and that \
-                 the policy server is reachable from this machine."
-            );
-        }
-    };
-    let status = resp.status();
-    if !(200..300).contains(&status) {
-        // ureq's default Agent surfaces non-2xx as Err(Status), but
-        // a custom Agent might not. Belt-and-braces.
-        anyhow::bail!("policy fetch from {url} returned HTTP {status} (expected 2xx)");
-    }
-    let body = resp
-        .into_string()
-        .map_err(|e| anyhow::anyhow!("policy fetch from {url}: failed to read body: {e}"))?;
-    if body.trim().is_empty() {
-        anyhow::bail!(
-            "policy fetch from {url} returned an empty body. An empty TOML parses to a \
-             default-deny policy, which is almost certainly not what the operator intended. \
-             Refusing to start."
-        );
-    }
-    let file = PolicyFile::from_toml_str(&body)
-        .map_err(|e| anyhow::anyhow!("policy fetch from {url}: TOML parse failed: {e:#}"))?
-        .resolve_inheritance()
-        .map_err(|e| {
-            anyhow::anyhow!("policy fetch from {url}: inheritance resolution failed: {e}")
-        })?;
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let policy = Policy::from_file(file, cwd)
-        .map_err(|e| anyhow::anyhow!("policy fetch from {url}: build Policy failed: {e}"))?;
-    // Sandbox preflight (refuse to start if `[subprocess].sandbox =
-    // "bwrap"` was declared but bwrap isn't on PATH). Mirrors what
-    // `Policy::load` does for file-loaded policies. The
-    // self-writable / audit-log guards don't apply here — we have
-    // no on-disk policy file path and the audit-log path (if any)
-    // is checked separately in main().
-    policy
-        .guard_sandbox_available()
-        .map_err(|e| anyhow::anyhow!("policy fetch from {url}: sandbox preflight failed: {e}"))?;
-    Ok(policy)
-}
-
 /// Reader thread body. Parses each line of stdin into a
 /// `serde_json::Value` and routes by structural shape: a `method`
 /// field means it's an inbound request (or notification) from the
@@ -747,7 +862,7 @@ impl Response {
 
 fn handle(
     runner: &AnyRunner,
-    counter: &mut u64,
+    task: Option<&str>,
     elicit_supported: &Arc<AtomicBool>,
     req: Request,
 ) -> Response {
@@ -789,7 +904,12 @@ fn handle(
         }
         "initialized" | "notifications/initialized" => Response::ok(id, json!({})),
         "tools/list" => Response::ok(id, json!({ "tools": tool_definitions() })),
-        "tools/call" => handle_tools_call(runner, counter, id, req.params),
+        "tools/call" => handle_tools_call(
+            runner,
+            task.expect("tools/call has a task ID"),
+            id,
+            req.params,
+        ),
         "ping" => Response::ok(id, json!({})),
         "__parse_error__" => Response::error(
             id,
@@ -801,7 +921,7 @@ fn handle(
     }
 }
 
-fn handle_tools_call(runner: &AnyRunner, counter: &mut u64, id: Value, params: Value) -> Response {
+fn handle_tools_call(runner: &AnyRunner, task_id: &str, id: Value, params: Value) -> Response {
     let name = params
         .get("name")
         .and_then(|v| v.as_str())
@@ -809,21 +929,18 @@ fn handle_tools_call(runner: &AnyRunner, counter: &mut u64, id: Value, params: V
         .to_string();
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
 
-    *counter += 1;
-    let task_id = format!("mcp-{counter}");
-
     if name == "denyx_tool_routing" {
         return handle_tool_routing(runner, id, &args);
     }
 
-    let script_result = match dispatch(&name, &args, &task_id) {
+    let script_result = match dispatch(&name, &args, task_id) {
         Ok(s) => s,
         Err(msg) => {
             return tool_error_response(id, &DenyxError::Other(msg));
         }
     };
 
-    match runner.run(&task_id, &script_result.script, &script_result.script_name) {
+    match runner.run(task_id, &script_result.script, &script_result.script_name) {
         Ok(outcome) => Response::ok(
             id,
             json!({
@@ -1199,7 +1316,7 @@ fn require_argv(args: &Value) -> Result<Vec<String>, String> {
 }
 
 fn starlark_str(s: &str) -> String {
-    format!("{:?}", s)
+    serde_json::to_string(s).expect("serializing a string is infallible")
 }
 
 fn starlark_list(items: &[String]) -> String {
@@ -1216,7 +1333,7 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "script": { "type": "string", "description": "Starlark source. May reference fs.*, net.*, subprocess.*, env.*." },
-                    "task_id": { "type": "string", "description": "Optional caller-supplied identifier; lands in audit events." }
+
                 },
                 "required": ["script"]
             }
@@ -1479,4 +1596,18 @@ mod tests {
         assert!(result.is_err()); // returns Err, but the caller in
                                   // load_denyx_config_cascade swallows it
     }
+}
+
+#[test]
+fn tool_argument_roundtrip() {
+    let input = "café\u{1}\u{7f}\u{85}\n'\"\\";
+    let script = format!("print({})", starlark_str(input));
+    let p = Policy::secure_defaults_at(std::env::temp_dir()).unwrap();
+    assert_eq!(
+        Runner::new(p)
+            .run("t", &script, "arg.star")
+            .unwrap()
+            .printed,
+        [input]
+    );
 }

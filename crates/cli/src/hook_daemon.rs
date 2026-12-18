@@ -177,7 +177,11 @@ fn pid_path_for(socket_path: &Path) -> PathBuf {
 
 fn cmd_start(args: HookDaemonStartArgs) -> Result<(), String> {
     let policy = hook::load_policy(args.policy.as_deref())?;
+    denyx_host::team::guard(&policy).map_err(|e| e.to_string())?;
     let audit = hook::build_audit_sink_for(args.audit_log.as_deref(), &policy);
+    let audit = denyx_host::provider::Revision::from_path(&policy, args.policy.as_deref())
+        .map_err(|e| e.to_string())?
+        .wrap(audit);
     let socket_path = args
         .socket
         .clone()

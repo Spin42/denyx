@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Denyx 2.1 ack",
+  "type": "object",
+  "required": [
+    "client_id",
+    "policy_version",
+    "policy_revision",
+    "policy_source",
+    "offline",
+    "verified",
+    "expires_at"
+  ],
+  "properties": {
+    "client_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "policy_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "policy_revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "policy_source": {
+      "enum": [
+        "remote",
+        "layered"
+      ]
+    },
+    "offline": {
+      "const": false
+    },
+    "verified": {
+      "type": "boolean"
+    },
+    "expires_at": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "effective_revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

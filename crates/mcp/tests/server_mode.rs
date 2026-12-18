@@ -221,7 +221,15 @@ struct Session {
 
 impl Session {
     fn spawn_with_env(env: &[(&str, &str)]) -> Session {
+        Self::spawn_with_args(env, &[])
+    }
+
+    fn spawn_with_args(env: &[(&str, &str)], args: &[&str]) -> Session {
         let mut cmd = Command::new(BIN);
+        cmd.args(args)
+            .env_remove("DENYX_AUTH_TOKEN")
+            .env_remove("DENYX_POLICY_URL")
+            .env_remove("DENYX_AUDIT_URL");
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -305,7 +313,6 @@ read_allow = ["{abs}/**"]
     let mut s = Session::spawn_with_env(&[
         ("DENYX_POLICY_URL", &server.policy_url()),
         ("DENYX_AUDIT_URL", &server.audit_url()),
-        ("DENYX_AUTH_TOKEN", "happy-token"),
     ]);
     s.handshake();
 
@@ -332,21 +339,24 @@ print(x)"#
         "expected at least one audit POST; got {}",
         server.audit_count()
     );
-    // The bearer token must have been included on both calls.
-    assert_eq!(
-        server.last_policy_auth().flatten().as_deref(),
-        Some("Bearer happy-token"),
-        "policy fetch should send Authorization header"
-    );
-    assert_eq!(
-        server.last_audit_auth().flatten().as_deref(),
-        Some("Bearer happy-token"),
-        "audit POST should send Authorization header"
-    );
+    // Loopback HTTP is usable only without credentials.
+    assert_eq!(server.last_policy_auth(), Some(None));
+    assert_eq!(server.last_audit_auth(), Some(None));
     // The audit body should be a JSON object with the expected fields.
     let last = server.last_audit().expect("audit body");
     let parsed: Value = serde_json::from_str(&last).expect("audit body is JSON");
-    assert_eq!(parsed["capability"], "fs.read");
+    assert_eq!(parsed["kind"], "tool_result");
+    assert_eq!(parsed["outcome"], "success");
+    assert!(server
+        .state
+        .audit_received
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| {
+            let e: Value = serde_json::from_str(line).unwrap();
+            e["capability"] == "fs.read" && e["task_id"] == parsed["task_id"]
+        }));
 
     s.close();
     let _ = std::fs::remove_dir_all(&scratch);
@@ -356,10 +366,7 @@ print(x)"#
 fn policy_404_fails_closed() {
     let server = MockServer::new();
     server.set_policy_status(404);
-    let s = Session::spawn_with_env(&[
-        ("DENYX_POLICY_URL", &server.policy_url()),
-        ("DENYX_AUTH_TOKEN", "any"),
-    ]);
+    let s = Session::spawn_with_env(&[("DENYX_POLICY_URL", &server.policy_url())]);
     let child = s.child;
     let _ = child.wait_with_output();
     // child exited (didn't hang) — that's the success condition.
@@ -369,10 +376,7 @@ fn policy_404_fails_closed() {
 fn policy_5xx_fails_closed() {
     let server = MockServer::new();
     server.set_policy_status(503);
-    let s = Session::spawn_with_env(&[
-        ("DENYX_POLICY_URL", &server.policy_url()),
-        ("DENYX_AUTH_TOKEN", "any"),
-    ]);
+    let s = Session::spawn_with_env(&[("DENYX_POLICY_URL", &server.policy_url())]);
     let child = s.child;
     let _ = child.wait_with_output();
 }
@@ -381,10 +385,7 @@ fn policy_5xx_fails_closed() {
 fn policy_empty_body_fails_closed() {
     let server = MockServer::new();
     server.set_policy_body("");
-    let s = Session::spawn_with_env(&[
-        ("DENYX_POLICY_URL", &server.policy_url()),
-        ("DENYX_AUTH_TOKEN", "any"),
-    ]);
+    let s = Session::spawn_with_env(&[("DENYX_POLICY_URL", &server.policy_url())]);
     let child = s.child;
     let _ = child.wait_with_output();
 }
@@ -393,10 +394,7 @@ fn policy_empty_body_fails_closed() {
 fn policy_malformed_toml_fails_closed() {
     let server = MockServer::new();
     server.set_policy_body("this is === not toml [[broken");
-    let s = Session::spawn_with_env(&[
-        ("DENYX_POLICY_URL", &server.policy_url()),
-        ("DENYX_AUTH_TOKEN", "any"),
-    ]);
+    let s = Session::spawn_with_env(&[("DENYX_POLICY_URL", &server.policy_url())]);
     let child = s.child;
     let _ = child.wait_with_output();
 }
@@ -405,10 +403,7 @@ fn policy_malformed_toml_fails_closed() {
 fn policy_url_unreachable_fails_closed() {
     // Unbound port (1 is privileged on Linux + likely-rejected) is
     // basically guaranteed to fail to connect.
-    let s = Session::spawn_with_env(&[
-        ("DENYX_POLICY_URL", "http://127.0.0.1:1/nope"),
-        ("DENYX_AUTH_TOKEN", "any"),
-    ]);
+    let s = Session::spawn_with_env(&[("DENYX_POLICY_URL", "http://127.0.0.1:1/nope")]);
     let child = s.child;
     let _ = child.wait_with_output();
 }
@@ -439,7 +434,6 @@ read_allow = ["{abs}/**"]
     let mut s = Session::spawn_with_env(&[
         ("DENYX_POLICY_URL", &server.policy_url()),
         ("DENYX_AUDIT_URL", &server.audit_url()),
-        ("DENYX_AUTH_TOKEN", "x"),
     ]);
     s.handshake();
     let script = format!(
@@ -474,12 +468,17 @@ inherits = "secure-defaults"
 allow_vars = ["PATH"]
 "#,
     );
-    let mut s = Session::spawn_with_env(&[
-        ("DENYX_POLICY_URL", &server.policy_url()),
-        ("DENYX_AUDIT_URL", &server.audit_url()),
-        ("DENYX_AUTH_TOKEN", "supersecret-token-do-not-leak"),
-    ]);
+    let file = std::env::temp_dir().join(format!(
+        "pentest_agent_cannot_read_denyx_auth_token_env-{}.toml",
+        std::process::id()
+    ));
+    std::fs::write(&file, server.state.policy_body.lock().unwrap().as_bytes()).unwrap();
+    let mut s = Session::spawn_with_args(
+        &[("DENYX_AUTH_TOKEN", "supersecret-token-do-not-leak")],
+        &["--policy", file.to_str().unwrap()],
+    );
     s.handshake();
+    std::fs::remove_file(file).unwrap();
     // Single-line Starlark; using `;` separator avoids rustfmt
     // re-indenting a continuation line and accidentally breaking
     // the script's whitespace structure.
@@ -519,10 +518,7 @@ inherits = "secure-defaults"
 allow_vars = ["PATH"]
 "#,
     );
-    let mut s = Session::spawn_with_env(&[
-        ("DENYX_POLICY_URL", &server.policy_url()),
-        ("DENYX_AUTH_TOKEN", "x"),
-    ]);
+    let mut s = Session::spawn_with_env(&[("DENYX_POLICY_URL", &server.policy_url())]);
     s.handshake();
     s.send(&json!({
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -554,7 +550,6 @@ allow_vars = ["PATH"]
     let mut s = Session::spawn_with_env(&[
         ("DENYX_POLICY_URL", &server.policy_url()),
         ("DENYX_AUDIT_URL", &server.audit_url()),
-        ("DENYX_AUTH_TOKEN", "x"),
     ]);
     s.handshake();
     s.send(&json!({
@@ -587,11 +582,17 @@ inherits = "secure-defaults"
 allow_vars = ["DENYX_AUTH_TOKEN", "PATH"]
 "#,
     );
-    let mut s = Session::spawn_with_env(&[
-        ("DENYX_POLICY_URL", &server.policy_url()),
-        ("DENYX_AUTH_TOKEN", "deeply-secret"),
-    ]);
+    let file = std::env::temp_dir().join(format!(
+        "pentest_policy_with_denyx_auth_token_in_allow_vars_still_denies-{}.toml",
+        std::process::id()
+    ));
+    std::fs::write(&file, server.state.policy_body.lock().unwrap().as_bytes()).unwrap();
+    let mut s = Session::spawn_with_args(
+        &[("DENYX_AUTH_TOKEN", "deeply-secret")],
+        &["--policy", file.to_str().unwrap()],
+    );
     s.handshake();
+    std::fs::remove_file(file).unwrap();
     s.send(&json!({
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": {"name": "denyx_run", "arguments": {
@@ -609,4 +610,56 @@ allow_vars = ["DENYX_AUTH_TOKEN", "PATH"]
         "token must not leak via the denial message: {text}"
     );
     s.close();
+}
+
+#[test]
+fn explicit_policy_precedes_url() {
+    let mock = MockServer::new();
+    mock.set_policy_status(503);
+    let path = std::env::temp_dir().join(format!("denyx-source-{}.toml", std::process::id()));
+    std::fs::write(&path, "inherits='secure-defaults'").unwrap();
+    let out = Command::new(BIN)
+        .arg("--policy")
+        .arg(&path)
+        .env_remove("HOME")
+        .env_remove("DENYX_AUTH_TOKEN")
+        .env("DENYX_POLICY_URL", mock.policy_url())
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(mock.last_policy_auth().is_none());
+}
+#[test]
+fn no_plaintext_bearer() {
+    for field in ["DENYX_POLICY_URL", "DENYX_AUDIT_URL"] {
+        let mock = MockServer::new();
+        let out = Command::new(BIN)
+            .env_remove("HOME")
+            .env(field, mock.policy_url())
+            .env("DENYX_AUTH_TOKEN", "fixture")
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("HTTPS"),
+            "{field}"
+        );
+        assert!(mock.last_policy_auth().is_none());
+    }
+}
+#[test]
+fn remote_policy_protects_local_policy() {
+    let mock = MockServer::new();
+    mock.set_policy_body("[filesystem]\nwrite_allow=['denyx.toml']");
+    let out = Command::new(BIN)
+        .env_remove("HOME")
+        .env_remove("DENYX_AUTH_TOKEN")
+        .env("DENYX_POLICY_URL", mock.policy_url())
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("denyx.toml"));
 }

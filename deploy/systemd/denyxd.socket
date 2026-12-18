@@ -1,0 +1,14 @@
+[Unit]
+Description=Denyx managed MCP socket
+
+[Socket]
+ListenStream=/run/denyxd.sock
+SocketUser=root
+SocketGroup=denyx-clients
+SocketMode=0660
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

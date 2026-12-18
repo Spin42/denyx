@@ -1,0 +1,37 @@
+allowed_approval_policies = ["never"]
+allowed_sandbox_modes = ["read-only"]
+allowed_web_search_modes = ["disabled"]
+
+[features]
+shell_tool = false
+unified_exec = false
+apps = false
+plugins = false
+browser_use = false
+computer_use = false
+multi_agent = false
+multi_agent_v2 = false
+view_image = false
+code_mode = false
+hooks = true
+skill_mcp_dependency_install = false
+
+[marketplaces]
+restrict_to_allowed_sources = true
+
+[plugins]
+
+[mcp_servers.denyx.identity.command]
+executable = "/usr/local/bin/denyx"
+args = [{match = "exact", value = "team"}, {match = "exact", value = "connect"}]
+
+[hooks]
+managed_dir = "/etc/codex"
+
+[[hooks.PreToolUse]]
+matcher = ".*"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/usr/local/bin/denyx team tool-gate codex"
+timeout = 5

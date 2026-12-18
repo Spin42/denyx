@@ -114,14 +114,14 @@ requires_approval = ["fs.delete", "subprocess.exec"]
 
 # ----- Filesystem -----
 [filesystem]
-# Path patterns are gitignore-style: relative patterns match anywhere
-# under the policy root, absolute patterns match literal paths,
-# `~/...` expands to $HOME.
+# Bare names match at any depth. Relative paths with a slash start at
+# the policy root. * stays in one component and ** permits recursion.
+# Denies include matching ancestors. ~/ expands to $HOME.
 read_allow   = ["src/**", "tests/**", "/tmp/agent_work/**"]
 write_allow  = ["src/**", "/tmp/agent_work/**"]
 delete_allow = ["/tmp/agent_work/**"]
-# Local-only reads: the agent may read these paths, but the value
-# never bubbles back to the host. See "Visibility classes" below.
+# Local-only reads enable runtime redaction for a finite set of
+# transformations. See the strict runtime option below.
 local_only_read = ["~/.config/myapp/token"]
 # Project-specific denies on top of the inherited preset's universal
 # denies (~/.aws, ~/.ssh, **/.env, **/secrets/**, etc.).
@@ -194,6 +194,9 @@ npm = ["publish"]
 # runs. Pure CPU loops are NOT caught (run inside a container if
 # you need that).
 max_seconds = 30
+# Denyx extension. If true, refuse later effects and prints after
+# local-only reads. Timing and success remain observable.
+no_output_after_local_only_read = false
 # Maximum interpreter call-stack depth. Defends against recursion
 # bombs. Implementation defaults vary; absent ⇒ implementation
 # default.

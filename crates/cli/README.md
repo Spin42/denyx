@@ -8,6 +8,11 @@ TOML-declared policy. Forbidden filesystem reads, network calls,
 subprocess spawns, and environment-variable accesses fail at the
 runtime — there is no soft-warn or fallback path.
 
+For native hook monitoring, build with `--no-default-features`.
+Use `denyx init` and `denyx connect claude` in a trusted project on a POSIX host.
+Observe records submitted attempts locally. See the
+[profile guide](https://github.com/Spin42/denyx/blob/main/docs/onboarding.md).
+
 ## Install
 
 ```sh

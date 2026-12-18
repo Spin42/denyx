@@ -385,3 +385,49 @@ fn host_config_strict_mcp_succeeds_when_clean_slate() {
     let mcp = read_json(&tmp.join(".mcp.json"));
     assert!(mcp["mcpServers"]["denyx"].is_object());
 }
+
+#[test]
+fn modular_mcp_requires_enforcement_and_uses_configured_policy() {
+    let dir = tempdir();
+    let bin = denyx_mcp_path();
+    let args = ["--config".to_string(), "denyx.config.toml".to_string()];
+    assert!(run_denyx(&["init", "--profile", "advisor"], &dir)
+        .status
+        .success());
+    let start = |extra: &[&str]| {
+        Command::new(&bin)
+            .current_dir(&dir)
+            .args(&args)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let refused = start(&[]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("requires enforcement"));
+    assert!(run_denyx(&["profile", "switch", "strict"], &dir)
+        .status
+        .success());
+    for flags in [
+        &["--no-wasm"][..],
+        &["--confirm-mode", "auto-allow"],
+        &["--policy", "policy.toml"],
+    ] {
+        assert!(!start(flags).status.success());
+    }
+    std::fs::create_dir(dir.join("inputs")).unwrap();
+    std::fs::write(dir.join("inputs/report.txt"), "private-body").unwrap();
+    let mut s = Session::spawn(&bin, &args, &dir);
+    s.handshake();
+    for (id, path, denied) in [(3, "inputs/report.txt", false), (4, "outside.txt", true)] {
+        s.send(&json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"denyx_run","arguments":{"script":format!("print(fs.read('{path}'))")}}}));
+        let response = s.recv();
+        assert_eq!(response["result"]["isError"], denied, "{response}");
+    }
+    s.close();
+    let log = std::fs::read_to_string(dir.join(".denyx/events.jsonl")).unwrap();
+    assert!(
+        log.contains("fs.read") && !log.contains("report.txt") && !log.contains("private-body")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

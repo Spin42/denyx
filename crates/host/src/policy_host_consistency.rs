@@ -538,7 +538,7 @@ fn check_unsandboxed_code_runners(file: &denyx_policy::PolicyFile) -> Vec<Consis
     // the policy's view even if it ignores the argv gate.
     let confined = match file.subprocess.sandbox {
         denyx_policy::SandboxMode::None => false,
-        denyx_policy::SandboxMode::Auto => denyx_policy::landlock_available(),
+        denyx_policy::SandboxMode::Auto => crate::landlock_available(),
         denyx_policy::SandboxMode::Bwrap | denyx_policy::SandboxMode::Landlock => true,
     };
     if confined {

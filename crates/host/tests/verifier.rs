@@ -475,3 +475,23 @@ subprocess.exec(["cat", secret])
         "{outputs:?}"
     );
 }
+
+#[test]
+fn malformed_program_fallback_reports_distinct_local_sources() {
+    // The final incomplete expression deliberately selects the lexical
+    // fallback. This tests the verifier only, without invoking evaluation.
+    for source in ["env.read('SECRET')", "fs.read('/tmp/secret/item')"] {
+        let program = format!("x = {source}\ny = {source}\nprint(x)\nz = (");
+        let (sources, outputs) = assert_taint_flow(verify(&program, &taint_flow_policy()));
+        assert_eq!(sources.len(), 1);
+        assert_eq!(outputs, ["print"]);
+    }
+}
+
+#[test]
+fn nested_lambda_triggers_conservative_flow_check_without_def() {
+    let src = "functions = [lambda x: x]\ns = env.read('SECRET')\nprint('fixture')";
+    let (sources, outputs) = assert_taint_flow(verify(src, &taint_flow_policy()));
+    assert_eq!(sources.len(), 1);
+    assert_eq!(outputs, ["print"]);
+}

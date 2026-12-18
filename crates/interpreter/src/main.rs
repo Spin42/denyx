@@ -35,6 +35,8 @@ struct Request {
     #[serde(default = "default_source_path")]
     source_path: String,
     source: String,
+    #[serde(default)]
+    discard_result: bool,
 }
 
 fn default_source_path() -> String {
@@ -153,6 +155,7 @@ fn evaluate(req: &Request) -> Response {
     }
 
     match eval.eval_module(user_ast, &globals) {
+        Ok(_) if req.discard_result => ok_response(String::new()),
         Ok(value) => ok_response(value.to_string()),
         Err(e) => err_response("starlark-eval", e.to_string()),
     }
@@ -176,6 +179,15 @@ fn err_response(kind: &'static str, message: String) -> Response {
 
 fn print_response(resp: &Response) {
     match serde_json::to_string(resp) {
+        // Include the newline in the host's 64 KiB WASI output budget.
+        // Standalone successful results retain their original format.
+        Ok(body) if resp.error.is_some() && body.len() >= 64 * 1024 => {
+            let error = err_response(
+                resp.error.as_ref().unwrap().kind,
+                "diagnostic exceeded the response limit".into(),
+            );
+            println!("{}", serde_json::to_string(&error).unwrap());
+        }
         Ok(body) => println!("{body}"),
         Err(_) => println!(
             r#"{{"status":"error","error":{{"kind":"protocol","message":"serialize response failed"}}}}"#

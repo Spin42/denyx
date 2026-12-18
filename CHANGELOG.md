@@ -13,6 +13,42 @@ breaking API changes between minor versions until they hit `1.0.0`.
 
 ## [Unreleased]
 
+- Documented the [producer protocol](docs/server-protocol.md) for compatible services.
+- Added an optional [Linux socket worker](docs/managed-workstation.md),
+  heartbeats, and producer sequence tracking for service queues.
+
+- Added optional client enrollment, signed releases, bounded offline
+  policy, local deny layers and authenticated load receipts.
+- Added correlated 2.1 audit records, redaction tiers, bounded queues,
+  batch replay, quarantine and pre-dispatch storage checks. Queued
+  payloads default to 64 MiB total. Remote MCP effect details are
+  minimized by default. See the [compatibility matrix](docs/server-protocol.md).
+
+- [Team protocol v2](docs/server-protocol.md) requires event IDs for retry
+  deduplication. Upgrade collectors first. MCP emits request and result
+  records alongside effects. Supplying a local log and HTTP destination
+  now enables both. Review local permissions and retention before upgrading.
+- Remote policy is selectable in profiles. MCP rechecks remote rules after
+  300 seconds on tool requests and refuses a failed refresh. Repair keeps
+  MCP routes. Regeneration requires explicit removal of team endpoints.
+- Added optional persistent delivery, a replay worker and a
+  [self-hosted PostgreSQL service](docs/11-denyx-for-teams.md).
+
+- Added [opt-in profiles](docs/onboarding.md), a CLI build without Starlark
+  or Wasmtime, reversible Claude hook setup, local history and optional
+  reporting. Explicit CLI and MCP profiles require enforcement for scripts.
+- Both Starlark runners share effect handling. Rebuild the Wasm guest
+  for bounded response diagnostics and omission of unused results.
+- Review existing policies before upgrading. Single stars stop at path
+  separators, denied directories cover descendants and confined children
+  no longer inherit HTTP grants. Child output is capped at 1 MiB per
+  stream. Strict local-only mode also refuses later reads.
+- MCP gives explicit local policy precedence and requires HTTPS except
+  for unauthenticated literal loopback. Regenerate team host configs to
+  pass endpoints through the environment.
+- Added a strict sample policy, Codex and Hermes MCP setup, independent
+  audit checkpoints and a [local comparison](docs/hardening-review.md).
+
 ## [0.5.1] — 2026-11-02
 
 Fixes the memory-file step of `examples/denyx-setup-prompt.md`, which

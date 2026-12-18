@@ -1,0 +1,13 @@
+approval_policy = "never"
+sandbox_mode = "read-only"
+web_search = "disabled"
+
+[mcp_servers.denyx]
+command = "/usr/local/bin/denyx"
+args = ["team", "connect"]
+required = true
+enabled_tools = ["denyx_run"]
+
+# The host may forward this one call. The managed worker authorizes the script.
+[mcp_servers.denyx.tools.denyx_run]
+approval_mode = "approve"

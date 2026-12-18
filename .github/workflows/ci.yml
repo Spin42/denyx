@@ -16,6 +16,17 @@ permissions:
   contents: read
 
 jobs:
+  advisories:
+    name: RustSec dependency checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - run: cargo audit --file Cargo.lock
+      - run: cargo audit --no-fetch --file fuzz/Cargo.lock
+
   # ─────────────────────────────────────────────────────────────────
   # Cosmetic gates. Cheap; run in parallel with build+test. Either
   # blocks the merge when broken — drift here is mechanically fixable
@@ -32,6 +43,15 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
+
+  monitor:
+    name: Monitoring build without Starlark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: bash scripts/check-monitor.sh
 
   clippy:
     name: cargo clippy
@@ -97,6 +117,15 @@ jobs:
 
       - name: cargo test
         run: cargo test --workspace --locked --no-fail-fast --verbose
+      - name: Team client and independent protocol checks
+        timeout-minutes: 3
+        run: |
+          python3 -B scripts/test_team.py
+          bash scripts/check-managed.sh
+          python3 -m venv "$RUNNER_TEMP/contract"
+          "$RUNNER_TEMP/contract/bin/pip" install jsonschema openapi-spec-validator
+          "$RUNNER_TEMP/contract/bin/python" -B protocol/validate.py
+
 
   # ─────────────────────────────────────────────────────────────────
   # Coverage. Same shape as the test job but instrumented; runs only

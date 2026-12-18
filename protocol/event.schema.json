@@ -1,0 +1,248 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Denyx 2.1 event",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "event_id",
+    "instance_id",
+    "session_id",
+    "request_id",
+    "client_version",
+    "ts",
+    "task_id",
+    "step",
+    "kind",
+    "status",
+    "capability",
+    "detail",
+    "decision",
+    "enforced",
+    "enforcement_mode",
+    "rule_id",
+    "outcome",
+    "adapter",
+    "coverage",
+    "telemetry",
+    "policy_revision",
+    "policy_source",
+    "policy_version",
+    "expires_at",
+    "offline",
+    "verified"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "2.1"
+    },
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "instance_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "client_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ts": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "task_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "step": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "kind": {
+      "enum": [
+        "tool_request",
+        "tool_result",
+        "hook_attempt",
+        "effect"
+      ]
+    },
+    "status": {
+      "enum": [
+        "observed",
+        "denied",
+        "allowed",
+        "errored"
+      ]
+    },
+    "capability": {
+      "type": "string",
+      "minLength": 1
+    },
+    "detail": {
+      "type": "object"
+    },
+    "decision": {
+      "type": "string",
+      "minLength": 1
+    },
+    "enforced": {
+      "type": "boolean"
+    },
+    "enforcement_mode": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rule_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "outcome": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "adapter": {
+      "type": "string",
+      "minLength": 1
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "scope",
+        "results",
+        "effects"
+      ],
+      "properties": {
+        "scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "results": {
+          "type": "boolean"
+        },
+        "effects": {
+          "type": "boolean"
+        }
+      }
+    },
+    "telemetry": {
+      "enum": [
+        "minimal",
+        "standard",
+        "detailed",
+        "diagnostic"
+      ]
+    },
+    "policy_revision": {
+      "type": "string",
+      "pattern": "^(|[a-f0-9]{64})$"
+    },
+    "policy_source": {
+      "type": "string"
+    },
+    "policy_version": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "expires_at": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "offline": {
+      "type": "boolean"
+    },
+    "verified": {
+      "type": "boolean"
+    },
+    "client_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "organization": {
+      "type": "string",
+      "minLength": 1
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1
+    },
+    "machine": {
+      "type": "string",
+      "minLength": 1
+    },
+    "harness": {
+      "type": "string",
+      "minLength": 1
+    },
+    "protocol": {
+      "const": "2.1"
+    },
+    "effective_revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "resource": {
+      "type": "object"
+    },
+    "arguments": {
+      "type": "object",
+      "additionalProperties": {
+        "const": "<redacted>"
+      }
+    },
+    "managed": {
+      "type": "boolean"
+    },
+    "stream_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "producer_seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "layer": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.-]{0,95}$"
+    },
+    "reason_code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.-]{0,95}$"
+    },
+    "matched_rule": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.-]{0,95}$"
+    },
+    "error_category": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_.-]{0,95}$"
+    },
+    "pattern_digest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "target_ref": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    }
+  }
+}

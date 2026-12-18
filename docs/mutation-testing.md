@@ -46,14 +46,9 @@ the wrong reason. That's the failure mode mutation testing catches.
 | `crates/host/src/taint.rs`        | The IFC layer. A miscomputed transform = silent secret leak.                  |
 | `crates/host/src/verifier.rs`     | The capability scanner. An off-by-one in word-boundary detection = bypass.    |
 
-That's roughly 1 000 LOC and ~604 mutants as of 2026-07 (grew from
-~450 mostly via `verifier.rs`'s static taint-propagation pass — see
-`cargo mutants --list | wc -l` for the current count). Mutating the rest of the
-workspace (the MCP server, the CLI, the Starlark-runtime glue) would
-generate ~1 000 additional mutants, most of them "equivalent" — code
-that's syntactically different but semantically identical, like
-`Result::Ok(()) → Result::Ok(())` in a path that always returns Ok.
-The triage cost is real and the signal is poor on those modules.
+Run locally with `cargo mutants --list | wc -l` to check the current count.
+The host adapters, shared effects, file operations, child supervision,
+MCP server and CLI are outside this scope.
 
 **Maintenance warning:** `.cargo/mutants.toml`'s `exclude_re` list
 suppresses known-equivalent mutants using regexes anchored to an
@@ -88,7 +83,7 @@ The tool produces these files under `mutants-output/`:
 |-------------------|------------------------------------------------------------------------|
 | `caught.txt`      | Mutants the test suite caught. **The good outcome.**                   |
 | `missed.txt`      | Mutants that survived. **Each line is a potential weak test.**         |
-| `timeout.txt`     | Mutants whose test run exceeded the per-mutant timeout. Usually means an infinite loop introduced by the mutation — *also* counts as caught (the tests didn't return success). |
+| `timeout.txt`     | Mutants whose test run exceeded the per-mutant timeout. These may reflect a loop or a slow machine. Report separately. |
 | `unviable.txt`    | Mutants that didn't compile (type-system or borrow-check rejected the change). Uninteresting; ignore. |
 
 A line in `missed.txt` looks like:
@@ -139,50 +134,58 @@ step — same workflow as a failing test, just on a slower clock.
 functions (`collect_concrete_prefixes`, `which_on_path`, the
 `bwrap_argv` constructor, the various `as_str()` rendering
 helpers) generate mutants whose surviving form doesn't represent a
-security regression — bwrap argv with one extra `||` flipped to
-`&&` produces a slightly different bind-mount layout, but the
-sandboxed child still can't reach forbidden paths because
-bubblewrap itself enforces the layout. We don't aim for 100% on
-those; the realistic v0.1 baseline is ~75-85% workspace-wide and
-near-100% on the gate-decision functions specifically.
+security regression. Check the behavior of the changed function
+and the callers before deciding that a survivor is equivalent.
 
-## Baseline as of v0.1
+## Baseline measured 2026-12-16
 
-The first full run produced:
+One Linux machine, cargo-mutants 27.0.0, eight isolated copies of a
+development snapshot based on `6e0ac54`. This was a mid-review snapshot
+with the filesystem and child-policy changes, before the shared effect
+extraction and subsequent regression tests. It is not a measurement
+of a released build or a full rerun on the final tree.
 
-- **268 caught** mutants
-- **16 timeouts** (treated as caught — the mutated function never returned)
-- **127 surviving** mutants
-- **43 unviable** (didn't compile; uninteresting)
+Each shard ran `cargo mutants --workspace --in-place --no-shuffle --shard k/8`
+with its own build and output directories. All eight unmutated baselines
+passed. The tool selected tests by affected package. Policy mutations
+ran the policy package tests without the downstream host integration
+suite. Wall times ranged from 47 to 55 minutes per concurrent shard.
 
-Workspace kill rate: **284 / 411 ≈ 69 %**.
+| File | Selected | Caught | Missed | Timeout | Unviable |
+|---|---:|---:|---:|---:|---:|
+| policy/src/lib.rs | 314 | 246 | 53 | 0 | 15 |
+| host/src/taint.rs | 127 | 127 | 0 | 0 | 0 |
+| host/src/verifier.rs | 229 | 213 | 5 | 4 | 7 |
+| Total | 670 | 586 | 58 | 4 | 22 |
 
-The 127 survivors decompose roughly as:
+The combined outcome names match the snapshot’s `cargo mutants --list`
+exactly, including multiplicity. There were 733 candidates before
+configured exclusions. All four timeouts occurred in
+`strip_strings_and_comments` at lines 778–779. They are inconclusive.
+Among the 644 mutations with completed test decisions, 586 were
+caught (91.0%). This fraction measures sensitivity to these edits.
 
-| Function family                                          | Count | Triage class         |
-|----------------------------------------------------------|------:|----------------------|
-| `Policy::*_is_local_only` accessors                      |     5 | Gate-critical, fixed in initial triage commit (`crates/policy/tests/gate_decisions.rs`) |
-| `Policy::requires_approval`                              |     3 | Gate-critical, fixed                          |
-| `Policy::check_subprocess_command`                       |     4 | Gate-critical, fixed                          |
-| `Policy::check_subprocess_argv_paths`                    |     8 | Gate-critical, fixed                          |
-| `looks_like_path_arg`                                    |     7 | Gate-critical, fixed                          |
-| `Policy::runtime_*` accessors                            |     6 | Pinned by new tests                           |
-| `Policy::network_timeout`                                |     1 | Pinned by new tests                           |
-| `taint::compute_transforms` hex_upper                    |     1 | Real test gap fixed (input changed to bytes whose hex contains letters) |
-| `taint::compute_transforms` ROT-N `b - 'A'` vs `b + 'A'` |     ? | Equivalent (mod 26 coincidence); to be marked |
-| `taint::b64_encode` `\|` vs `^`                          |     3 | Equivalent (non-overlapping bit shifts); to be marked |
-| `taint::redact_lines` boundary conditions                |     7 | Real gaps; remaining triage                   |
-| `verifier::strip_strings_and_comments`                   |    22 | Real gaps in triple-quoted-string handling; remaining triage |
-| `policy::bwrap_argv` (`\|\|`/`!`/`vec![]`)               |   ~20 | Lower priority — bwrap-only-on-Linux paths, runtime sandbox enforces layout independent of argv |
-| `policy::collect_concrete_prefixes` and helpers          |   ~10 | Lower priority — utilities consumed by `bwrap_argv` |
-| `*::as_str` rendering helpers                            |     6 | Equivalent / cosmetic; to be marked           |
-| Other                                                    |    ~5 | To be triaged                                 |
+### Survivor breakdown and focused reruns
 
-The "Gate-critical" rows are addressed by the same commit that
-introduces this scoring (`crates/policy/tests/gate_decisions.rs`);
-post-commit the gate-decision-function kill rate is essentially
-100%. The remaining categories are tracked as backlog with the
-priorities indicated above.
+| Family | Original misses | Caught in focused reruns |
+|---|---:|---:|
+| HTTP capability query | 13 | 13 |
+| Call-limit merge helpers and accessors | 16 | 16 |
+| Strict flow flag merge and accessor | 3 | 3 |
+| Landlock availability and startup check | 3 | 2 |
+| Verifier lexical fallback and lambda detection | 5 | 5 |
+| Subprocess classification, approvals, arguments and flag parsing | 10 | — |
+| Sandbox prefix splitting and traversal budgets | 6 | — |
+| Path resolution and dangling links | 2 | — |
+
+After adding direct assertions to `gate_decisions` and `verifier`,
+focused runs covered 51 distinct mutations, including 40 original
+misses. They caught 50, including 39 original misses. A constant
+`true` for Landlock availability matched this kernel. The other
+18 original misses were outside the focused selection. Dashes mean
+no follow-up measurement. Neither a survivor nor a timeout alone
+establishes a vulnerability. The table keeps the full run separate
+from the selected reruns.
 
 ## Honest limits
 
@@ -197,7 +200,7 @@ priorities indicated above.
   per surviving mutant for triage on a clean run.
 - **Doesn't compose with flaky tests.** A 1% flake rate gets
   amplified to a wall of false survivors when the test suite is
-  rerun 450 times. If a mutant run shows weird variance, fix the
+  rerun hundreds of times. If a mutant run shows weird variance, fix the
   flake first; the mutant signal is unusable until tests are
   deterministic.
 

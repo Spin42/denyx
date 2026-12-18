@@ -23,8 +23,7 @@
 //! - Filesystem access scoped to the policy's allow lists plus a
 //!   minimal set of system directories needed to exec at all (same
 //!   list `bwrap_argv` uses for `--ro-bind-try`).
-//! - TCP bind/connect denied entirely when the policy grants no
-//!   network capability (mirrors bwrap's `--unshare-net`) — on
+//! - TCP bind/connect denied independently of host HTTP policy on
 //!   kernels new enough for Landlock ABI v4 (6.7+); older kernels
 //!   silently skip just this part in best-effort mode, still getting
 //!   the filesystem restriction.
@@ -64,7 +63,7 @@ use landlock::{
 /// directory — granting all of `/etc` would include `/etc/passwd`,
 /// `/etc/shadow`, and similar, which neither backend intends to
 /// expose just to let the dynamic linker and DNS resolution work.
-/// `/proc` matches bwrap's separate `--proc` mount.
+/// A host procfs is not a private PID namespace.
 const SYSTEM_DIRS_READONLY: &[&str] = &[
     "/usr",
     "/lib",
@@ -78,10 +77,9 @@ const SYSTEM_DIRS_READONLY: &[&str] = &[
     "/etc/resolv.conf",
     "/etc/nsswitch.conf",
     "/etc/hosts",
-    "/proc",
 ];
 
-/// `/dev` needs read-WRITE, not just read: `/dev/null`, `/dev/zero`,
+/// Some devices need read-write access: `/dev/null`, `/dev/zero`,
 /// and similar are commonly opened `O_RDWR` by entirely ordinary
 /// programs (git and ssh both do this for `/dev/null` redirection).
 /// Landlock enforces the exact access mode requested per path, unlike
@@ -91,7 +89,7 @@ const SYSTEM_DIRS_READONLY: &[&str] = &[
 /// '/dev/null' for reading and writing: Permission denied" before the
 /// command ever reached the network layer this sandbox is also
 /// supposed to be restricting.
-const SYSTEM_DIRS_READWRITE: &[&str] = &["/dev"];
+const SYSTEM_DIRS_READWRITE: &[&str] = &["/dev/null", "/dev/zero", "/dev/urandom", "/dev/random"];
 
 /// The Landlock ABI version this module targets. `CompatLevel::BestEffort`
 /// (used throughout below) means a kernel that only supports an older
@@ -99,34 +97,19 @@ const SYSTEM_DIRS_READWRITE: &[&str] = &["/dev"];
 /// rather than failing the call — consistent with the project's
 /// established "graceful degradation with an honest doc note, not a
 /// hard requirement" posture for defense-in-depth layers.
-const TARGET_ABI: ABI = ABI::V4;
+const TARGET_ABI: ABI = ABI::V6;
 
 /// Register a `pre_exec` hook on `cmd` that restricts the forked
 /// child via Landlock before it execs, using the given read/write
-/// path allow-lists (see `Policy::sandbox_fs_paths`) and whether
-/// network access should be denied entirely (see
-/// `Policy::any_network_capability_granted` — pass `true` here when
-/// that returns `false`, i.e. deny network when nothing needs it,
-/// mirroring `bwrap_argv`'s `--unshare-net` condition exactly).
+/// path allow-lists (see `Policy::sandbox_fs_paths`). Host HTTP grants
+/// never change the child's socket restrictions.
 ///
-/// # Safety / signal-safety note
-///
-/// `pre_exec` closures run in the forked child between `fork()` and
-/// `exec()`, where the child is still single-threaded and technically
-/// bound by async-signal-safety rules that plain Rust code (which may
-/// allocate) doesn't strictly satisfy. This is the same trade-off
-/// every real-world Rust `pre_exec` user (including this crate's own
-/// bwrap path indirectly, via `std::process::Command` itself) already
-/// accepts in practice on Linux: the child has no other threads racing
-/// the allocator at this point, so allocation here is safe in
-/// practice even though it isn't POSIX-pure. All the actual Landlock
-/// syscalls this closure makes are raw syscalls with no internal
-/// locking, so they're signal-safe on their own merits regardless.
+/// The hook uses Rust allocation and is not guaranteed async-signal-safe.
+/// In a multithreaded embedder a lock held at fork can delay spawn.
 pub(crate) fn wire_pre_exec(
     cmd: &mut std::process::Command,
     read_paths: Vec<PathBuf>,
     write_paths: Vec<PathBuf>,
-    deny_network: bool,
 ) {
     unsafe {
         cmd.pre_exec(move || {
@@ -134,10 +117,9 @@ pub(crate) fn wire_pre_exec(
             // seccomp syscall denylist as a second layer. Either
             // failing aborts the spawn: once the caller has decided to
             // confine, a child that could not be confined must not run.
-            apply(&read_paths, &write_paths, deny_network)
+            apply(&read_paths, &write_paths, true)
                 .map_err(|e| std::io::Error::other(format!("landlock: {e}")))?;
-            crate::seccomp::apply(deny_network)
-                .map_err(|e| std::io::Error::other(format!("seccomp: {e}")))
+            crate::seccomp::apply(true).map_err(|e| std::io::Error::other(format!("seccomp: {e}")))
         });
     }
 }
@@ -359,7 +341,7 @@ mod tests {
                 seccompiler::apply_filter(&filter).map_err(std::io::Error::other)
             });
         }
-        wire_pre_exec(&mut cmd, vec![], vec![], true);
+        wire_pre_exec(&mut cmd, vec![], vec![]);
         assert!(
             cmd.status().is_err(),
             "child ran unconfined although Landlock could not be applied"
@@ -522,4 +504,11 @@ mod tests {
              doesn't restrict network at all in that case)"
         );
     }
+}
+
+#[test]
+fn minimal_device_grants() {
+    assert!(!SYSTEM_DIRS_READONLY.contains(&"/proc"));
+    assert!(!SYSTEM_DIRS_READWRITE.contains(&"/dev"));
+    assert!(SYSTEM_DIRS_READWRITE.contains(&"/dev/null"));
 }

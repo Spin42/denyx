@@ -1,0 +1,15 @@
+{
+  "autoupdate": false,
+  "share": "disabled",
+  "permission": {
+    "*": "deny",
+    "denyx_denyx_run": "allow"
+  },
+  "mcp": {
+    "denyx": {
+      "type": "local",
+      "command": ["/usr/local/bin/denyx", "team", "connect"],
+      "enabled": true
+    }
+  }
+}

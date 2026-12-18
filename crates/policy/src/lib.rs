@@ -261,10 +261,10 @@ pub struct RuntimePolicy {
     /// of a `local_only_*`-marked resource, or subprocess stdout/
     /// stderr from a `local_only_commands` entry) has occurred
     /// anywhere in a script's execution, every subsequent
-    /// output-producing call (`print`, `fs.write`, `fs.delete`,
-    /// `net.http_*`, `subprocess.exec`) is refused outright —
-    /// regardless of whether the specific value being output is
-    /// itself tainted.
+    /// host call and print is refused. This includes reads because
+    /// their arguments can reach audit and confirmation consumers.
+    /// The same rule applies to local-only HTTP responses and file
+    /// ranges, even for empty values.
     ///
     /// This is strictly stronger than the default per-value taint
     /// scrub: the runtime taint layer (`crates/host/src/taint.rs`)
@@ -272,9 +272,9 @@ pub struct RuntimePolicy {
     /// (reverse, hex, XOR, base64, ROT-N) plus chunking — a script
     /// that transforms a secret some other way (a script-generated
     /// key, compression, any keyed cipher) can still leak it past
-    /// that layer. This flag closes that gap completely for any
-    /// script willing to accept the restriction: reads happen either
-    /// before all outputs, or not in the same run.
+    /// that layer. This flag stops later explicit outputs. Earlier
+    /// effects, timing, and success or failure remain observable.
+    /// This mode applies only within the current execution.
     ///
     /// `false` (default) ⇒ today's per-value taint scrub only,
     /// unchanged behavior.
@@ -1057,7 +1057,10 @@ impl Policy {
         let fs_local_only_read = PathMatcher::build(&root, &file.filesystem.local_only_read)?;
         let fs_write = PathMatcher::build(&root, &file.filesystem.write_allow)?;
         let fs_delete = PathMatcher::build(&root, &file.filesystem.delete_allow)?;
-        let fs_deny = PathMatcher::build(&root, &file.filesystem.deny)?;
+        let denies = file.filesystem.deny.as_slice();
+        #[cfg(target_os = "linux")]
+        let denies = &[denies, &["/proc".into()]].concat();
+        let fs_deny = PathMatcher::build(&root, denies)?;
         let net_get_hosts = HostMatcher::build(&file.network.http_get_allow)?;
         let net_post_hosts = HostMatcher::build(&file.network.http_post_allow)?;
         let net_put_hosts = HostMatcher::build(&file.network.http_put_allow)?;
@@ -1202,42 +1205,61 @@ impl Policy {
     }
 
     pub fn check_fs_read(&self, path: &Path) -> Result<PathBuf, PolicyError> {
-        self.check_fs(path, FsAction::Read)
+        self.check_fs_with_rule(path, FsAction::Read).0
     }
     pub fn check_fs_write(&self, path: &Path) -> Result<PathBuf, PolicyError> {
-        self.check_fs(path, FsAction::Write)
+        self.check_fs_with_rule(path, FsAction::Write).0
     }
     pub fn check_fs_delete(&self, path: &Path) -> Result<PathBuf, PolicyError> {
-        self.check_fs(path, FsAction::Delete)
+        self.check_fs_with_rule(path, FsAction::Delete).0
     }
 
-    fn check_fs(&self, path: &Path, action: FsAction) -> Result<PathBuf, PolicyError> {
+    /// Authorization and audit share one resolution and one set of matcher results.
+    pub fn check_fs_with_rule(&self, path: &Path, action: FsAction) -> FsDecision<'_> {
         let resolved = resolve_path(&self.root, path);
-        if self.fs_deny.is_match(&resolved) {
-            return Err(PolicyError::PathDenied {
-                action: action.as_str(),
-                path: resolved,
-                reason: "matches [filesystem].deny pattern".into(),
-            });
-        }
-        let allow = match action {
-            FsAction::Read => &self.fs_read,
-            FsAction::Write => &self.fs_write,
-            FsAction::Delete => &self.fs_delete,
+        let fs = &self.file.filesystem;
+        let denied = |p: &Path| {
+            p.ancestors()
+                .find_map(|part| self.fs_deny.set.matches(part).first().copied())
         };
-        // Reads can also be permitted by `local_only_read` (the path
-        // is readable but the value will be tainted). Writes and
-        // deletes have no local-only equivalent.
-        let permitted = allow.is_match(&resolved)
-            || (matches!(action, FsAction::Read) && self.fs_local_only_read.is_match(&resolved));
-        if !permitted {
-            return Err(PolicyError::PathDenied {
-                action: action.as_str(),
-                path: resolved,
-                reason: format!("not in [filesystem].{}_allow", action.as_str()),
-            });
+        if let Some(i) = denied(&resolved).or_else(|| denied(&lexical_path(&self.root, path))) {
+            let rule = match fs.deny.get(i) {
+                Some(pattern) => ("filesystem.deny", Some(pattern.as_str())),
+                None => ("filesystem.platform_deny", None),
+            };
+            return (
+                Err(PolicyError::PathDenied {
+                    action: action.as_str(),
+                    path: path.to_owned(),
+                    reason: "matches [filesystem].deny pattern".into(),
+                }),
+                rule,
+            );
         }
-        Ok(resolved)
+        let (allow, patterns, rule) = match action {
+            FsAction::Read => (&self.fs_read, &fs.read_allow, "filesystem.read_allow"),
+            FsAction::Write => (&self.fs_write, &fs.write_allow, "filesystem.write_allow"),
+            FsAction::Delete => (&self.fs_delete, &fs.delete_allow, "filesystem.delete_allow"),
+        };
+        if let Some(&i) = allow.set.matches(&resolved).first() {
+            return (Ok(resolved), (rule, Some(&patterns[i])));
+        }
+        if matches!(action, FsAction::Read) {
+            if let Some(&i) = self.fs_local_only_read.set.matches(&resolved).first() {
+                return (
+                    Ok(resolved),
+                    ("filesystem.local_only_read", Some(&fs.local_only_read[i])),
+                );
+            }
+        }
+        (
+            Err(PolicyError::PathDenied {
+                action: action.as_str(),
+                path: path.to_owned(),
+                reason: format!("not in [filesystem].{}_allow", action.as_str()),
+            }),
+            (rule, None),
+        )
     }
 
     pub fn check_http_get(&self, url: &str) -> Result<Url, PolicyError> {
@@ -1558,13 +1580,7 @@ impl Policy {
         self.file.subprocess.sandbox
     }
 
-    /// Whether any network capability is granted at all — the exact
-    /// condition `bwrap_argv` uses to decide `--unshare-net` vs
-    /// `--share-net`, extracted so other OS-level subprocess sandboxes
-    /// (Landlock) can make the same decision without re-deriving it
-    /// (see the Phase 3 wasm/native parity review for why re-deriving
-    /// the same condition twice is exactly the kind of duplication
-    /// that causes divergence bugs).
+    /// Whether HTTP builtins have network grants. These never extend to children.
     pub fn any_network_capability_granted(&self) -> bool {
         !self.file.network.http_get_allow.is_empty()
             || !self.file.network.http_post_allow.is_empty()
@@ -1618,7 +1634,7 @@ impl Policy {
     }
 
     fn split_one(&self, p: &Path, out: &mut Vec<PathBuf>, budget: &mut usize) {
-        if *budget == 0 || self.fs_deny.is_match(p) {
+        if *budget == 0 || self.fs_deny.matches_ancestor(p) {
             return;
         }
         *budget -= 1;
@@ -1668,7 +1684,7 @@ impl Policy {
                 }
                 *budget -= 1;
                 let path = entry.path();
-                if self.fs_deny.is_match(&path) {
+                if self.fs_deny.matches_ancestor(&path) {
                     return true;
                 }
                 if entry.file_type().is_ok_and(|t| t.is_dir()) {
@@ -1701,10 +1717,7 @@ impl Policy {
     ///   read-side fs lists (read_allow + local_only_read): `--ro-bind-try`.
     /// - For each concrete prefix from write_allow / delete_allow:
     ///   `--bind-try` (read-write).
-    /// - Network: `--unshare-net` if the policy enables NO http_*
-    ///   capability (the child shouldn't have network either).
-    ///   Otherwise `--share-net` (default for bwrap, name resolution
-    ///   needs /etc/resolv.conf which is bound).
+    /// - Network: isolate children even when HTTP builtins are enabled.
     /// - Process isolation: `--die-with-parent`, `--new-session`,
     ///   `--unshare-pid`, `--unshare-uts`, `--unshare-ipc`.
     /// - `--clearenv` then `--setenv` per declared var (mirrors the
@@ -1758,10 +1771,7 @@ impl Policy {
             }
         }
 
-        // Network: drop the netns if no HTTP verb is permitted.
-        if !self.any_network_capability_granted() {
-            a.push("--unshare-net".into());
-        }
+        a.push("--unshare-net".into());
 
         // Process isolation.
         a.push("--die-with-parent".into());
@@ -2032,17 +2042,21 @@ impl Policy {
             if self.source_path.as_deref() == Some(resolved.as_path()) {
                 return Err(PolicyError::PathDenied {
                     action: "subprocess.exec",
-                    path: resolved,
+                    path: PathBuf::from(arg),
                     reason: format!(
                         "{what} {arg:?} is the loaded policy file; a subprocess \
                          cannot be handed the rules that confine it"
                     ),
                 });
             }
-            if self.fs_deny.is_match(&resolved) {
+            if self.fs_deny.matches_ancestor(&resolved)
+                || self
+                    .fs_deny
+                    .matches_ancestor(&lexical_path(&self.root, Path::new(arg)))
+            {
                 return Err(PolicyError::PathDenied {
                     action: "subprocess.exec",
-                    path: resolved,
+                    path: PathBuf::from(arg),
                     reason: format!(
                         "{what} {arg:?} resolves to a path matched by \
                          [filesystem].deny — subprocess cannot reach what \
@@ -2057,7 +2071,7 @@ impl Policy {
             if !permitted {
                 return Err(PolicyError::PathDenied {
                     action: "subprocess.exec",
-                    path: resolved,
+                    path: PathBuf::from(arg),
                     reason: format!(
                         "{what} {arg:?} resolves to a path that's not in any \
                          [filesystem] allow list (read_allow, local_only_read, \
@@ -2141,8 +2155,12 @@ fn looks_like_path_arg(arg: &str, root: &Path) -> bool {
     root.join(arg).exists()
 }
 
+pub type FsDecision<'a> = (
+    Result<PathBuf, PolicyError>,
+    (&'static str, Option<&'a str>),
+);
 #[derive(Copy, Clone, Debug)]
-enum FsAction {
+pub enum FsAction {
     Read,
     Write,
     Delete,
@@ -2186,13 +2204,23 @@ impl PathMatcher {
     fn build(root: &Path, patterns: &[String]) -> Result<Self> {
         let mut builder = GlobSetBuilder::new();
         for raw in patterns {
-            let translated = translate_pattern(root, raw);
-            let glob = Glob::new(&translated).with_context(|| format!("policy pattern {raw:?}"))?;
+            let pattern = raw
+                .strip_suffix('/')
+                .filter(|s| !s.is_empty())
+                .unwrap_or(raw);
+            let translated = translate_pattern(root, pattern);
+            let glob = globset::GlobBuilder::new(&translated)
+                .literal_separator(true)
+                .build()
+                .with_context(|| format!("policy pattern {raw:?}"))?;
             builder.add(glob);
         }
         Ok(Self {
             set: builder.build()?,
         })
+    }
+    fn matches_ancestor(&self, path: &Path) -> bool {
+        path.ancestors().any(|entry| self.is_match(entry))
     }
     fn is_match(&self, path: &Path) -> bool {
         self.set.is_match(path)
@@ -2503,6 +2531,10 @@ fn home_dir() -> Option<PathBuf> {
 /// the lexical normalization (existing behavior). The fallback
 /// loses symlink resolution but doesn't make anything worse.
 fn resolve_path(root: &Path, p: &Path) -> PathBuf {
+    canonicalize_with_unresolved_tail(&lexical_path(root, p))
+}
+
+fn lexical_path(root: &Path, p: &Path) -> PathBuf {
     let raw = if let Some(s) = p.to_str() {
         if s == "~" {
             home_dir().unwrap_or_else(|| p.to_path_buf())
@@ -2531,7 +2563,7 @@ fn resolve_path(root: &Path, p: &Path) -> PathBuf {
             other => lexical.push(other.as_os_str()),
         }
     }
-    canonicalize_with_unresolved_tail(&lexical)
+    lexical
 }
 
 /// Canonicalize `path` so that any symlinks in its existing prefix
@@ -2683,7 +2715,7 @@ mod helpers_tests {
 
     #[test]
     fn concrete_prefix_of_absolute_root_only_returns_root() {
-        // Kills 1848:16 (== → !=): mutant takes the else-branch and
+        // Kills (== → !=): mutant takes the else-branch and
         // returns &head[..0] = "" instead of "/".
         assert_eq!(concrete_prefix_of("/foo*"), Some("/"));
     }
@@ -2721,7 +2753,7 @@ mod helpers_tests {
 
     #[test]
     fn collect_concrete_prefixes_resolves_tilde_only_via_home_dir() {
-        // Kills 1789:26 (== → !=): mutant flips so prefix == "~"
+        // Kills (== → !=): mutant flips so prefix == "~"
         // skips the home_dir branch.
         let _g = ENV_LOCK.lock().unwrap();
         let saved = std::env::var_os("HOME");
@@ -2739,7 +2771,7 @@ mod helpers_tests {
 
     #[test]
     fn collect_concrete_prefixes_keeps_disjoint_paths_and_dedups_children() {
-        // Kills 1809:12 (delete `!` on `if !covered`): mutant only
+        // Kills (delete `!` on `if !covered`): mutant only
         // keeps already-covered paths → vec![] for this input.
         let root = PathBuf::from("/r");
         let out = collect_concrete_prefixes(
@@ -2826,7 +2858,7 @@ mod helpers_tests {
 
     #[test]
     fn canonicalize_with_unresolved_tail_resolves_symlink_in_existing_prefix() {
-        // Kills 1957:12 (delete `!` on `if !current.pop()`): mutant
+        // Kills (delete `!` on `if !current.pop()`): mutant
         // breaks on FIRST successful pop → never reaches the
         // canonicalize-after-pop block → returns the unresolved
         // input. Original walks back through nonexistent components,
@@ -2851,7 +2883,7 @@ mod helpers_tests {
 
     #[test]
     fn translate_pattern_relative_no_slash_uses_recursive_glob() {
-        // Kills 2074:8 (delete `!`): mutant inverts the condition →
+        // Kills (delete `!`): mutant inverts the condition →
         // a no-slash pattern would route to the final
         // `<root>/<pattern>` form (no `**/`).
         let root = PathBuf::from("/p");
@@ -2860,7 +2892,7 @@ mod helpers_tests {
 
     #[test]
     fn translate_pattern_relative_with_slash_root_anchors() {
-        // Kills 2074:8 in the other direction: a slash-bearing
+        // Kills in the other direction: a slash-bearing
         // relative pattern would become `<root>/**/<pattern>`,
         // changing match semantics (matches at any nesting depth).
         let root = PathBuf::from("/p");
@@ -2877,7 +2909,7 @@ mod helpers_tests {
 
     #[test]
     fn merge_policy_files_sandbox_default_keeps_base() {
-        // Kills 734:49 (== → !=): mutant flips the predicate and
+        // Kills (== → !=): mutant flips the predicate and
         // would take OVER's default value, dropping base's bwrap.
         let base = PolicyFile::from_toml_str(
             r#"

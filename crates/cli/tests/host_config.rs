@@ -281,7 +281,7 @@ fn sandbox_required_sets_fail_if_unavailable_true() {
 }
 
 #[test]
-fn policy_url_bakes_url_into_mcp_args() {
+fn team_endpoints_go_in_mcp_environment() {
     let tmp = tempdir();
     let policy = write_minimal_policy(&tmp);
 
@@ -308,7 +308,7 @@ fn policy_url_bakes_url_into_mcp_args() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Claude .mcp.json should carry --policy-url + --audit-url, not --policy / --audit-log.
+    // The MCP server accepts endpoints only via the environment.
     let mcp = read_json(&tmp.join(".mcp.json"));
     let args: Vec<&str> = mcp["mcpServers"]["denyx"]["args"]
         .as_array()
@@ -316,35 +316,13 @@ fn policy_url_bakes_url_into_mcp_args() {
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    assert!(
-        args.contains(&"--policy-url"),
-        "expected --policy-url, got {args:?}"
-    );
-    assert!(
-        args.contains(&"--audit-url"),
-        "expected --audit-url, got {args:?}"
-    );
-    assert!(
-        !args.contains(&"--policy"),
-        "should NOT include --policy in URL mode"
-    );
-    assert!(
-        !args.contains(&"--audit-log"),
-        "should NOT include --audit-log in URL mode"
-    );
-    assert!(args.contains(&"https://denyx.example.com/policy"));
-    assert!(args.contains(&"https://denyx.example.com/audit"));
-
-    // opencode.json command array carries the same.
+    let env = &mcp["mcpServers"]["denyx"]["env"];
+    assert_eq!(env["DENYX_POLICY_URL"], "https://denyx.example.com/policy");
+    assert_eq!(env["DENYX_AUDIT_URL"], "https://denyx.example.com/audit");
+    assert_eq!(args, ["--confirm-mode", "auto"]);
     let oc = read_json(&tmp.join("opencode.json"));
-    let oc_cmd: Vec<&str> = oc["mcp"]["denyx"]["command"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
-    assert!(oc_cmd.contains(&"--policy-url"));
-    assert!(oc_cmd.contains(&"--audit-url"));
+    assert_eq!(&oc["mcp"]["denyx"]["environment"], env);
+    assert_eq!(oc["mcp"]["denyx"]["command"].as_array().unwrap().len(), 3);
 
     // The team-mode warning should land on stderr.
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -383,7 +361,10 @@ fn audit_url_alone_keeps_local_policy() {
         .map(|v| v.as_str().unwrap())
         .collect();
     assert!(args.contains(&"--policy"), "policy stays local");
-    assert!(args.contains(&"--audit-url"), "audit goes remote");
+    assert_eq!(
+        mcp["mcpServers"]["denyx"]["env"]["DENYX_AUDIT_URL"],
+        "https://denyx.example.com/audit"
+    );
     assert!(!args.contains(&"--audit-log"));
     assert!(!args.contains(&"--policy-url"));
 }
@@ -646,4 +627,153 @@ fn tempdir() -> std::path::PathBuf {
     ));
     std::fs::create_dir_all(&base).unwrap();
     base
+}
+
+#[test]
+fn codex_and_hermes_merge_and_preserve_unrelated_settings() {
+    for (host, rel, existing) in [
+        (
+            "codex",
+            ".codex/config.toml",
+            "model = 'kept'\n[mcp_servers.extra]\ncommand = 'existing'\n",
+        ),
+        (
+            "hermes",
+            ".hermes/config.yaml",
+            "model: kept\nmcp_servers:\n  extra:\n    command: existing\n",
+        ),
+    ] {
+        let dir = tempdir();
+        let policy = write_minimal_policy(&dir);
+        let file = dir.join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, existing).unwrap();
+        let base = [
+            "host-config",
+            "--policy",
+            policy.to_str().unwrap(),
+            "--host",
+            host,
+        ];
+        let strict = run(&[&base[..], &["--strict-mcp"]].concat(), &dir);
+        assert!(!strict.status.success());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), existing);
+        let dry = run(&[&base[..], &["--dry-run"]].concat(), &dir);
+        assert!(
+            dry.status.success(),
+            "{}",
+            String::from_utf8_lossy(&dry.stderr)
+        );
+        assert!(String::from_utf8_lossy(&dry.stdout).contains("denyx-mcp"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), existing);
+        for _ in 0..2 {
+            let out = run(&base, &dir);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        for word in [
+            "kept",
+            "existing",
+            "mcp_servers",
+            "--policy",
+            "--audit-log",
+            "--confirm-mode",
+        ] {
+            assert!(text.contains(word), "{text}");
+        }
+        assert_eq!(text.matches("denyx-mcp").count(), 1);
+        let replace = run(&[&base[..], &["--existing", "replace"]].concat(), &dir);
+        assert!(replace.status.success());
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("existing"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn team_endpoints_in_native_profiles_only() {
+    for (host, rel) in [
+        ("codex", ".codex/config.toml"),
+        ("hermes", ".hermes/config.yaml"),
+    ] {
+        let dir = tempdir();
+        let policy = write_minimal_policy(&dir);
+        let args = [
+            "host-config",
+            "--policy",
+            policy.to_str().unwrap(),
+            "--host",
+            host,
+            "--policy-url",
+            "https://example.invalid/policy",
+        ];
+        for flags in [&["--platform", "lima"][..], &["--no-mcp"][..]] {
+            let out = run(&[&args[..], flags].concat(), &dir);
+            assert_eq!(out.status.success(), flags[0] == "--no-mcp");
+            assert!(!dir.join(rel).exists());
+        }
+        let mut bad = args;
+        bad[6] = "http://example.invalid/policy";
+        assert!(!run(&bad, &dir).status.success());
+        assert!(!dir.join(rel).exists());
+        assert!(run(&args, &dir).status.success());
+        let body = std::fs::read_to_string(dir.join(rel)).unwrap();
+        assert!(
+            body.contains("DENYX_POLICY_URL")
+                && body.contains(args[6])
+                && !body.contains("--policy")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn team_regeneration_requires_explicit_removal_and_repairs_preserve_routes() {
+    for (host, file) in [
+        ("claude", ".mcp.json"),
+        ("opencode", "opencode.json"),
+        ("codex", ".codex/config.toml"),
+        ("hermes", ".hermes/config.yaml"),
+        ("continue", ".continue/config.json"),
+        ("cursor", ".cursor/mcp.json"),
+        ("copilot", ".vscode/settings.json"),
+    ] {
+        let dir = tempdir();
+        write_minimal_policy(&dir);
+        let mut flags = vec![
+            "host-config",
+            "--host",
+            host,
+            "--platform",
+            "native",
+            "--policy",
+            "denyx.toml",
+            "--existing",
+            "replace",
+        ];
+        let mut team = flags.clone();
+        team.extend([
+            "--policy-url",
+            "https://team.example/policy",
+            "--audit-url",
+            "https://team.example/audit",
+        ]);
+        assert!(run(&team, &dir).status.success(), "{host}");
+        let contents = || std::fs::read_to_string(dir.join(file)).unwrap();
+        let initial = contents();
+        let refused = run(&flags, &dir);
+        assert!(!refused.status.success(), "{host}");
+        assert_eq!(contents(), initial);
+        flags.extend(["--no-mcp"]);
+        assert!(run(&flags, &dir).status.success(), "{host}");
+        assert!(contents().contains("https://team.example/policy"), "{host}");
+        assert!(contents().contains("https://team.example/audit"), "{host}");
+        flags.pop();
+        flags.push("--reset-team");
+        assert!(run(&flags, &dir).status.success(), "{host}");
+        assert!(!contents().contains("https://team.example"), "{host}");
+    }
 }

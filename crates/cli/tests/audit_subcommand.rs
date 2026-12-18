@@ -186,6 +186,7 @@ fn audit_verify_missing_file_fails_cleanly() {
 }
 
 #[test]
+#[cfg(feature = "runtime")]
 fn denyx_run_refuses_audit_log_path_reachable_to_agent() {
     // If the policy grants write access to the audit-log path, the
     // run path must refuse to start (the agent could otherwise
@@ -218,4 +219,84 @@ write_allow = ["{log_str}"]
         stderr.contains("audit log") || stderr.contains("audit-log"),
         "expected audit-log guard error in stderr: {stderr}"
     );
+}
+
+#[test]
+fn checkpoint_validates_prefix_with_growth_and_rejects_rewrites() {
+    use sha2::{Digest, Sha256};
+    let root = fresh_dir("external");
+    let log = root.join("events");
+    let checkpoint = root.join("trusted.json");
+    let line = |seq: u64, prev: String| {
+        serde_json::json!({"denyx_seq":seq,"denyx_prev_hash":prev,"task_id":"original"}).to_string()
+    };
+    let first = line(1, "0".repeat(64));
+    let second = line(2, format!("{:x}", Sha256::digest(first.as_bytes())));
+    let third = line(3, format!("{:x}", Sha256::digest(second.as_bytes())));
+    let create = || {
+        Command::new(BIN)
+            .args(["audit", "checkpoint"])
+            .arg(&log)
+            .arg("--output")
+            .arg(&checkpoint)
+            .output()
+            .unwrap()
+    };
+    let verify = || {
+        Command::new(BIN)
+            .args(["audit", "verify"])
+            .arg(&log)
+            .arg("--checkpoint")
+            .arg(&checkpoint)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    std::fs::write(&log, format!("{first}\n{second}\n")).unwrap();
+    let out = create();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(verify());
+    assert!(!create().status.success());
+    let next = root.join("next.json");
+    let advance = || {
+        Command::new(BIN)
+            .args(["audit", "checkpoint"])
+            .arg(&log)
+            .arg("--output")
+            .arg(&next)
+            .arg("--previous")
+            .arg(&checkpoint)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    std::fs::write(&log, format!("{first}\n{second}\n{third}\n")).unwrap();
+    assert!(verify());
+    assert!(advance());
+    std::fs::remove_file(&next).unwrap();
+    std::fs::write(
+        &log,
+        format!("{first}\n{}\n", second.replace("original", "changed")),
+    )
+    .unwrap();
+    assert!(!verify());
+    assert!(!advance());
+    assert!(!next.exists());
+    std::fs::write(&log, format!("{first}\n")).unwrap();
+    assert!(!verify());
+    std::fs::write(&checkpoint, "{}").unwrap();
+    assert!(!verify());
+    std::fs::remove_file(&checkpoint).unwrap();
+    for invalid in ["", "malformed\n"] {
+        std::fs::write(&log, invalid).unwrap();
+        assert!(!create().status.success());
+        assert!(!checkpoint.exists());
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }

@@ -32,7 +32,7 @@ pub struct DoctorArgs {
     ///   - missing `.denyx/` audit dir → `mkdir`
     ///   - `.gitignore` missing `.denyx/` line → append
     ///   - stale sandbox stanza in `.claude/settings.json` →
-    ///     re-emit from policy via `host-config --existing replace`
+    ///     re-emit from policy via `host-config --existing merge --no-mcp`
     ///   - missing / partial built-in deny list → same
     ///
     /// Issues that require operator judgment (policy decisions —
@@ -345,7 +345,7 @@ fn render_fix_plan(fixes: &[AutoFix], non_fixable: &[&ConsistencyIssue]) -> Stri
 /// Read a y/N from stdin. Refuses to apply non-interactively
 /// (returns false with a stderr explanation). Operators in CI who
 /// genuinely need automated fix-application can call
-/// `denyx host-config --existing replace --host …` directly.
+/// `denyx host-config --existing merge --no-mcp --host …` directly.
 fn confirm(prompt: &str) -> bool {
     use std::io::{IsTerminal, Write};
     if !std::io::stdin().is_terminal() {
@@ -402,7 +402,8 @@ fn apply_fix(fix: &AutoFix, project_root: &Path) -> Result<String, String> {
                     "--host",
                     &host_list,
                     "--existing",
-                    "replace",
+                    "merge",
+                    "--no-mcp",
                     "--output-dir",
                     project_root
                         .to_str()
@@ -585,7 +586,7 @@ fn render_project_section(out: &mut String, p: &ProjectDiagnosis, worst: &mut i3
                     out,
                     &format!("  └─ {} lockdown", hc.host.label()),
                     &format!("partial — missing: {}", missing.join(", ")),
-                    "Re-run `denyx host-config --existing replace --host <X>` to refresh.",
+                    "Re-run `denyx host-config --existing merge --no-mcp --host <X>` to refresh.",
                     worst,
                 ),
                 LockdownState::Absent => write_warn(

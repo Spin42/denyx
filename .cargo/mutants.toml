@@ -13,12 +13,11 @@
 # files listed here are the ones where a wrong operator equals a
 # real security bug:
 #
-#   - crates/policy/src/lib.rs    — the policy gate (~207 mutants)
-#   - crates/host/src/taint.rs    — the IFC layer  (~137 mutants)
-#   - crates/host/src/verifier.rs — the capability scanner (~112 mutants)
+#   - crates/policy/src/lib.rs    — the policy gate (314 mutants)
+#   - crates/host/src/taint.rs    — the IFC layer  (127 mutants)
+#   - crates/host/src/verifier.rs — the capability scanner (229 mutants)
 #
-# Total: ~450 mutants. With -j 4 on a typical laptop, roughly a
-# 30-60 minute run.
+# Selected 2026-12-16: 670 mutants. See docs/mutation-testing.md.
 
 # Only mutate the security-critical files. cargo-mutants applies
 # globs to source paths.
@@ -190,7 +189,7 @@ exclude_re = [
     "taint\\.rs:25[78]:.*replace - with \\+ in compute_transforms",
     "taint\\.rs:25[78]:.*replace - with / in compute_transforms",
 
-    # `looks_like_path_arg` chained `||` (lines 1956-1958): the
+    # `looks_like_path_arg` chained `||` (lines 2141-2143): the
     # path-prefix detection chain is
     #   arg.starts_with('/')
     #     || arg.starts_with("./")
@@ -208,7 +207,7 @@ exclude_re = [
     # gate_decisions.rs (which targets the `||` between "~/" and
     # "~"). The other three `||` mutations are observably
     # equivalent.
-    "lib\\.rs:195[678]:.*replace \\|\\| with && in looks_like_path_arg",
+    "lib\\.rs:214[123]:.*replace \\|\\| with && in looks_like_path_arg",
 
     # `redact_lines` line-spans assignment: `if m >= *start && m
     # < *end`. The `< with <=` mutant changes whether a match
@@ -233,19 +232,19 @@ exclude_re = [
     # already-clobbered line. Output is byte-identical.
     "taint\\.rs:508:.*replace < with <= in redact_lines",
 
-    # `strip_strings_and_comments` escape-bounds check at line 747:
+    # `strip_strings_and_comments` escape-bounds check at line 798:
     # `if bytes[i] == b'\\' && i + 1 < bytes.len() { i += 2 } else
     # { i += 1 }`. The bounds check is a guard against `i += 2`
     # walking off the end of the buffer when bytes[i]='\\' is the
     # LAST byte. Three mutations at this position are observably
     # equivalent:
     #
-    #   - 747:47 `+ → -`: `i - 1 < len`. For all i >= 1 (we're
+    #   - 798:47 `+ → -`: `i - 1 < len`. For all i >= 1 (we're
     #     past the opener), `i - 1` is in-range and `i - 1 < len`
     #     is always true.
-    #   - 747:47 `+ → *`: `i * 1 < len` = `i < len`, also always
+    #   - 798:47 `+ → *`: `i * 1 < len` = `i < len`, also always
     #     true inside this loop (the outer while gates on i < len).
-    #   - 747:51 `< → <=`: `i + 1 <= len`, true when i + 1 == len.
+    #   - 798:51 `< → <=`: `i + 1 <= len`, true when i + 1 == len.
     #
     # In all three cases the mutant takes the escape branch (i += 2)
     # WHERE THE ORIGINAL took the else branch (i += 1) — but ONLY
@@ -260,8 +259,8 @@ exclude_re = [
     # consumes a closer byte. Both then `out.push(b' ')`. The outer
     # while at the top gates on `i < len` — both i values fail that
     # condition. Output is byte-identical.
-    "verifier\\.rs:747:.*replace \\+ with [-*] in strip_strings_and_comments",
-    "verifier\\.rs:747:.*replace < with <= in strip_strings_and_comments",
+    "verifier\\.rs:798:.*replace \\+ with [-*] in strip_strings_and_comments",
+    "verifier\\.rs:798:.*replace < with <= in strip_strings_and_comments",
 
     # *::as_str helpers (SandboxMode::as_str, FsAction::as_str,
     # HttpVerb::as_str) only feed into error-message rendering. The

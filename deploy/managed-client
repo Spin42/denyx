@@ -1,0 +1,56 @@
+#!/bin/bash -p
+# One prompt on stdin. The trusted supervisor fixes the client and owns both sockets.
+set -euo pipefail
+export PATH=/usr/bin:/bin
+usage() { echo 'usage: managed-client {codex|hermes|opencode|openclaude} < prompt' >&2; exit 64; }
+[[ $# == 1 ]] || usage
+client=$1
+case "$client" in codex|hermes|opencode|openclaude) ;; *) usage ;; esac
+bundle=/opt/denyx/clients/$client
+policy=/etc/denyx/clients/$client
+bridge=/usr/local/bin/denyx
+worker=/run/denyxd.sock
+model=/run/denyx-model.sock
+[[ -S $worker && -S $model && -x $bridge && -x $bundle/bin/$client ]] || {
+  echo 'Missing managed worker, model gateway or client installation.' >&2
+  exit 1
+}
+home=/home/agent
+api=http://127.0.0.1:18080
+mounts=()
+case "$client" in
+  codex)
+    mounts+=(--ro-bind "$policy/config.toml" /etc/codex/config.toml
+      --ro-bind "$policy/requirements.toml" /etc/codex/requirements.toml --dir "$home/.codex" --setenv CODEX_HOME "$home/.codex")
+    options=(-c 'model_provider="managed"' -c 'model_providers.managed={name="managed",base_url="http://127.0.0.1:18080/v1",wire_api="responses",supports_websockets=false}' exec --skip-git-repo-check -m gpt-5.4 -)
+    ;;
+  hermes)
+    mounts+=(--dir "$home/.hermes" --ro-bind "$policy/config.yaml" "$home/.hermes/config.yaml"
+      --setenv HERMES_HOME "$home/.hermes" --setenv OPENAI_API_KEY local-placeholder
+      --setenv PYTHONDONTWRITEBYTECODE 1)
+    options=(chat --toolsets mcp-denyx --accept-hooks --provider custom --base-url "$api/v1" --model managed --oneshot --quiet --query-file -)
+    ;;
+  opencode)
+    mounts+=(--ro-bind "$policy/opencode.json" /etc/opencode/opencode.json --setenv OPENCODE_DISABLE_MODELS_FETCH true
+      --setenv OPENCODE_DISABLE_AUTOUPDATE true --setenv OPENCODE_DISABLE_PROJECT_CONFIG true
+      --setenv OPENCODE_CONFIG_CONTENT '{"provider":{"gateway":{"npm":"@ai-sdk/openai-compatible","name":"gateway","options":{"baseURL":"http://127.0.0.1:18080/v1","apiKey":"local-placeholder"},"models":{"managed":{"name":"managed"}}}}}')
+    options=(run --pure --model gateway/managed)
+    ;;
+  openclaude)
+    mounts+=(--ro-bind "$policy/managed-mcp.json" /etc/claude-code/managed-mcp.json
+      --ro-bind "$policy/managed-settings.json" /etc/claude-code/managed-settings.json --setenv ANTHROPIC_BASE_URL "$api"
+      --setenv ANTHROPIC_API_KEY local-placeholder --setenv CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC 1)
+    options=(-p --tools "" --permission-mode dontAsk --disable-slash-commands --setting-sources "")
+    ;;
+esac
+exec /usr/bin/bwrap --unshare-all --new-session --die-with-parent --clearenv \
+  --ro-bind /usr /usr --tmpfs /usr/local --symlink usr/bin /bin --symlink usr/lib /lib \
+  --symlink usr/lib64 /lib64 --dev /dev --proc /proc --tmpfs /tmp --dir "$home" \
+  --dir /work --chdir /work --setenv HOME "$home" --setenv USER agent --setenv TERM dumb \
+  --setenv PATH "$bundle/bin:/usr/local/bin:/usr/bin:/bin" --ro-bind "$bundle" "$bundle" \
+  --ro-bind "$bridge" /usr/local/bin/denyx --ro-bind "$worker" /run/denyxd.sock \
+  --ro-bind "$model" /run/denyx-model.sock "${mounts[@]}" -- /bin/sh -ec '
+    /usr/bin/timeout 20 /usr/local/bin/denyx team check-worker </dev/null
+    /usr/bin/socat TCP4-LISTEN:18080,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/run/denyx-model.sock </dev/null &
+    exec "$@"
+  ' managed "$bundle/bin/$client" "${options[@]}"

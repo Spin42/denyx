@@ -7,11 +7,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditEvent {
+    #[serde(flatten)]
+    pub meta: EventMeta,
     pub ts: String,
     pub task_id: String,
     pub step: u32,
@@ -24,12 +26,82 @@ pub struct AuditEvent {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditStatus {
+    /// A pre-execution observation without a confirmed outcome.
+    Observed,
     Allowed,
     Denied,
     Errored,
 }
 
+/// Created once, before fan-out. Old logs deserialize with empty metadata.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct EventMeta {
+    pub event_id: String,
+    pub kind: String,
+    pub outcome: Option<String>,
+    pub instance_id: String,
+    pub client_version: String,
+    #[serde(flatten)]
+    pub revision: crate::provider::Revision,
+    #[serde(flatten)]
+    pub fields: serde_json::Map<String, serde_json::Value>,
+}
+
+pub fn new_id() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).expect("OS randomness for audit identity");
+    format!("{:032x}", u128::from_be_bytes(bytes))
+}
+
+impl EventMeta {
+    pub fn new() -> Self {
+        static INSTANCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        Self {
+            revision: Default::default(),
+            fields: Default::default(),
+            event_id: new_id(),
+            kind: "effect".into(),
+            outcome: None,
+            instance_id: INSTANCE.get_or_init(new_id).clone(),
+            client_version: env!("CARGO_PKG_VERSION").into(),
+        }
+    }
+}
+
 impl AuditEvent {
+    /// A tool call can produce zero or many capability events. Never
+    /// include caller-supplied arguments, names or response bodies here.
+    pub fn tool(task_id: &str, tool: &str, outcome: Option<&str>) -> Self {
+        let status = match outcome {
+            None => AuditStatus::Observed,
+            Some("success") => AuditStatus::Allowed,
+            Some(
+                "verifier_rejection" | "blocked_startup" | "policy_violation" | "confirm_denied"
+                | "policy_unavailable" | "audit_unavailable",
+            ) => AuditStatus::Denied,
+            Some(_) => AuditStatus::Errored,
+        };
+        Self {
+            meta: EventMeta {
+                kind: if outcome.is_some() {
+                    "tool_result"
+                } else {
+                    "tool_request"
+                }
+                .into(),
+                outcome: outcome.map(String::from),
+                ..EventMeta::new()
+            },
+            ts: now_iso(),
+            task_id: task_id.into(),
+            step: 0,
+            capability: tool.into(),
+            status,
+            detail: serde_json::json!({"source":"mcp"}),
+        }
+    }
+
     pub fn fs(
         task_id: &str,
         step: u32,
@@ -39,6 +111,7 @@ impl AuditEvent {
         err: Option<String>,
     ) -> Self {
         Self {
+            meta: EventMeta::new(),
             ts: now_iso(),
             task_id: task_id.into(),
             step,
@@ -64,6 +137,7 @@ impl AuditEvent {
         err: Option<String>,
     ) -> Self {
         Self {
+            meta: EventMeta::new(),
             ts: now_iso(),
             task_id: task_id.into(),
             step,
@@ -89,6 +163,7 @@ impl AuditEvent {
         err: Option<String>,
     ) -> Self {
         Self {
+            meta: EventMeta::new(),
             ts: now_iso(),
             task_id: task_id.into(),
             step,
@@ -108,6 +183,7 @@ impl AuditEvent {
 
     pub fn env(task_id: &str, step: u32, var_name: &str, ok: bool, err: Option<String>) -> Self {
         Self {
+            meta: EventMeta::new(),
             ts: now_iso(),
             task_id: task_id.into(),
             step,
@@ -126,6 +202,7 @@ impl AuditEvent {
 
     pub fn denied(task_id: &str, step: u32, cap: &str, target: &str, reason: &str) -> Self {
         Self {
+            meta: EventMeta::new(),
             ts: now_iso(),
             task_id: task_id.into(),
             step,
@@ -139,14 +216,33 @@ impl AuditEvent {
     }
 }
 
-fn now_iso() -> String {
-    Utc::now().to_rfc3339()
+/// UTC time shared by the host, CLI hooks and delivery markers.
+pub fn now_iso() -> String {
+    format_timestamp(Timestamp::now())
+}
+
+// Keep the existing audit wire format, including groups of three fractional digits.
+pub(crate) fn format_timestamp(ts: Timestamp) -> String {
+    let precision = match ts.subsec_nanosecond() {
+        0 => 0,
+        n if n % 1_000_000 == 0 => 3,
+        n if n % 1_000 == 0 => 6,
+        _ => 9,
+    };
+    format!(
+        "{:.precision$}",
+        ts.display_with_offset(jiff::tz::Offset::UTC)
+    )
 }
 
 /// Sink trait. Implementations are expected to be cheap (or async-batched
 /// internally) since they're called inline with capability evaluation.
 pub trait AuditSink: Send + Sync {
     fn emit(&self, event: AuditEvent);
+    fn try_emit(&self, event: AuditEvent) -> anyhow::Result<()> {
+        self.emit(event);
+        Ok(())
+    }
 }
 
 pub struct NullAuditSink;
@@ -231,6 +327,11 @@ impl JsonlAuditSink {
 
 impl AuditSink for JsonlAuditSink {
     fn emit(&self, event: AuditEvent) {
+        if let Err(e) = self.try_emit(event) {
+            eprintln!("AUDIT GAP: {e}");
+        }
+    }
+    fn try_emit(&self, event: AuditEvent) -> anyhow::Result<()> {
         let mut state = self.inner.lock().expect("audit lock");
         // Build the line by serializing the event JSON, then
         // splicing in the chain fields (`denyx_seq`,
@@ -238,24 +339,21 @@ impl AuditSink for JsonlAuditSink {
         // hashed line so a verifier sees them as load-bearing data,
         // not provenance metadata it can ignore.
         let Ok(value) = serde_json::to_value(&event) else {
-            return;
+            anyhow::bail!("audit serialization failed");
         };
         let serde_json::Value::Object(mut obj) = value else {
-            return;
+            anyhow::bail!("audit serialization failed");
         };
         obj.insert("denyx_seq".into(), serde_json::json!(state.next_seq));
         obj.insert("denyx_prev_hash".into(), serde_json::json!(state.last_hash));
         let Ok(line) = serde_json::to_string(&serde_json::Value::Object(obj)) else {
-            return;
+            anyhow::bail!("audit serialization failed");
         };
-        // We swallow IO errors on purpose: an audit-write failure
-        // must not be allowed to influence the visible run outcome.
-        let _ = writeln!(state.writer, "{}", line);
-        let _ = state.writer.flush();
-        // Advance chain state. SHA-256 the line we just wrote so
-        // the next emit can chain to it.
+        writeln!(state.writer, "{}", line)?;
+        state.writer.flush()?;
         state.last_hash = sha256_hex(&line);
         state.next_seq = state.next_seq.saturating_add(1);
+        Ok(())
     }
 }
 
@@ -302,8 +400,27 @@ impl VerifyReport {
     }
 }
 
+/// Plain HTTP is only accepted for unauthenticated loopback fixtures.
+pub fn validate_control_endpoint(endpoint: &str, authenticated: bool) -> anyhow::Result<()> {
+    let url = url::Url::parse(endpoint)?;
+    let local = match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    };
+    anyhow::ensure!(
+        url.username().is_empty() && url.password().is_none(),
+        "credentials in control URL"
+    );
+    anyhow::ensure!(
+        url.scheme() == "https" || (url.scheme() == "http" && local && !authenticated),
+        "control endpoints require HTTPS (except unauthenticated HTTP on loopback)"
+    );
+    Ok(())
+}
+
 /// `AuditSink` that POSTs each event as a single JSON object to a
-/// configured HTTP endpoint. Used by `denyx-mcp --audit-url ...` so a
+/// configured HTTP endpoint. Used by `denyx-mcp` with `DENYX_AUDIT_URL` so a
 /// fleet of agents emits its audit trail to a central server the
 /// developer's account can't write to.
 ///
@@ -330,9 +447,7 @@ impl HttpAuditSink {
     /// stuck network only adds a few seconds to each affected call,
     /// not a half-minute hang.
     pub fn new(url: impl Into<String>, auth_token: Option<&str>) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(std::time::Duration::from_secs(2))
-            .build();
+        let agent = crate::team::agent(2);
         Self {
             url: url.into(),
             agent,
@@ -340,58 +455,55 @@ impl HttpAuditSink {
         }
     }
 
-    /// Send the event once; retry once on transient failure (5xx /
-    /// network). Returns Err if both attempts fail. Used by `emit`,
-    /// which converts the Err into a stderr log and continues.
-    fn try_post(&self, body: &str) -> Result<(), String> {
-        for attempt in 0..2 {
-            let mut req = self
-                .agent
-                .post(&self.url)
-                .set("Content-Type", "application/json");
-            if let Some(h) = &self.auth_header {
-                req = req.set("Authorization", h);
-            }
-            match req.send_string(body) {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if (200..300).contains(&status) {
-                        return Ok(());
-                    }
-                    // 4xx is operator misconfiguration (auth, wrong
-                    // URL, server doesn't accept this project) —
-                    // retrying won't fix it. Surface immediately.
-                    if (400..500).contains(&status) {
-                        return Err(format!(
-                            "audit POST {} returned {} on attempt {}",
-                            self.url,
-                            status,
-                            attempt + 1
-                        ));
-                    }
-                    // 5xx: retry once.
+    fn request(&self) -> anyhow::Result<ureq::Request> {
+        validate_control_endpoint(&self.url, self.auth_header.is_some())?;
+        let mut req = self
+            .agent
+            .post(&self.url)
+            .set("Denyx-Protocol", crate::team::VERSION)
+            .set("Content-Type", "application/json");
+        if let Some(header) = &self.auth_header {
+            req = req.set("Authorization", header);
+        }
+        Ok(req)
+    }
+
+    pub(crate) fn try_post(&self, body: &str) -> Result<(), PostFailure> {
+        for _ in 0..2 {
+            match self
+                .request()
+                .map_err(|_| PostFailure::Retry)?
+                .send_string(body)
+            {
+                Ok(resp) if (200..300).contains(&resp.status()) => {
+                    crate::team::check_protocol(&resp).map_err(|_| PostFailure::Retry)?;
+                    crate::delivery::mark("delivery");
+                    return Ok(());
                 }
-                Err(ureq::Error::Status(code, _)) => {
-                    if (400..500).contains(&code) {
-                        return Err(format!(
-                            "audit POST {} returned {} on attempt {}",
-                            self.url,
-                            code,
-                            attempt + 1
-                        ));
-                    }
-                    // 5xx via Status(); retry.
+                Err(ureq::Error::Status(code @ (400 | 409 | 413 | 422), _)) => {
+                    return Err(PostFailure::Rejected(code))
                 }
-                Err(e) => {
-                    if attempt == 1 {
-                        return Err(format!("audit POST {} transport error: {}", self.url, e));
-                    }
-                    // First attempt: fall through to retry.
-                }
+                Err(ureq::Error::Status(code, _)) if code < 500 => return Err(PostFailure::Retry),
+                _ => (),
             }
         }
-        Err(format!("audit POST {} failed after retry", self.url))
+        Err(PostFailure::Retry)
     }
+    pub(crate) fn batch(&self, body: &str) -> Result<(), PostFailure> {
+        Self {
+            url: format!("{}/batch", self.url.trim_end_matches('/')),
+            agent: self.agent.clone(),
+            auth_header: self.auth_header.clone(),
+        }
+        .try_post(body)
+    }
+}
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PostFailure {
+    #[error("collector rejected record with HTTP {0}")]
+    Rejected(u16),
+    #[error("collector did not acknowledge delivery")]
+    Retry,
 }
 
 impl AuditSink for HttpAuditSink {
@@ -437,6 +549,73 @@ impl AuditSink for HttpAuditSink {
 /// actually work: monitoring that remembers the previous last_seq, or
 /// a remote `HttpAuditSink` push that already has its own copy).
 pub fn verify_chain(path: &Path) -> std::io::Result<VerifyReport> {
+    verify_prefix(path, None).map(|(report, _)| report)
+}
+
+/// Store outside the authority of the audited process. The digest covers
+/// the last record and, transitively, every preceding record in the chain.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkpoint {
+    seq: u64,
+    sha256: String,
+}
+
+impl Checkpoint {
+    pub fn load(path: &Path) -> std::io::Result<Self> {
+        let checkpoint: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+        if checkpoint.seq == 0
+            || checkpoint.sha256.len() != 64
+            || !checkpoint.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid checkpoint",
+            ));
+        }
+        Ok(checkpoint)
+    }
+}
+
+/// A trusted monitor can advance from a previous checkpoint. Never
+/// overwrite an existing reference, even if the new chain verifies.
+pub fn write_checkpoint(
+    log: &Path,
+    output: &Path,
+    previous: Option<&Checkpoint>,
+) -> anyhow::Result<u64> {
+    let (report, sha256) = verify_prefix(log, previous)?;
+    anyhow::ensure!(
+        report.ok(),
+        "refusing checkpoint for invalid or inconsistent history"
+    );
+    anyhow::ensure!(
+        report.last_seq != 0,
+        "refusing checkpoint for empty history"
+    );
+    let checkpoint = Checkpoint {
+        seq: report.last_seq,
+        sha256,
+    };
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(output)?;
+    serde_json::to_writer(&mut file, &checkpoint)?;
+    file.write_all(b"\n")?;
+    file.sync_all()?;
+    Ok(checkpoint.seq)
+}
+
+pub fn verify_checkpoint(log: &Path, checkpoint: &Checkpoint) -> std::io::Result<VerifyReport> {
+    verify_prefix(log, Some(checkpoint)).map(|(report, _)| report)
+}
+
+fn verify_prefix(
+    path: &Path,
+    checkpoint: Option<&Checkpoint>,
+) -> std::io::Result<(VerifyReport, String)> {
+    let mut matched = checkpoint.is_none();
     let content = std::fs::read_to_string(path)?;
     let mut failures = Vec::new();
     let mut prev_hash = GENESIS_PREV_HASH.to_string();
@@ -482,12 +661,61 @@ pub fn verify_chain(path: &Path) -> std::io::Result<VerifyReport> {
             });
         }
         prev_hash = sha256_hex(raw_line);
+        if let Some(anchor) = checkpoint {
+            if anchor.seq == seq && anchor.sha256 == prev_hash {
+                matched = true;
+            }
+        }
         expected_seq = seq.saturating_add(1);
         last_seq = seq;
     }
-    Ok(VerifyReport {
-        total_lines,
-        last_seq,
-        failures,
-    })
+    if !matched {
+        failures.push(VerifyFailure {
+            line_number: total_lines,
+            seq: checkpoint.map(|c| c.seq),
+            reason: "checkpoint missing or digest mismatch".into(),
+        });
+    }
+    Ok((
+        VerifyReport {
+            total_lines,
+            last_seq,
+            failures,
+        },
+        prev_hash,
+    ))
+}
+
+#[test]
+fn audit_request_credentials_require_https() {
+    let sink = HttpAuditSink::new("https://audit.invalid/events", Some("fixture"));
+    assert_eq!(
+        sink.request().unwrap().header("Authorization"),
+        Some("Bearer fixture")
+    );
+    for endpoint in [
+        "http://127.0.0.1/events",
+        "https://user:password@audit.invalid/events",
+        "http://audit.invalid/events",
+    ] {
+        assert!(HttpAuditSink::new(endpoint, Some("fixture"))
+            .request()
+            .is_err());
+    }
+    assert!(HttpAuditSink::new("http://[::1]/events", None)
+        .request()
+        .unwrap()
+        .header("Authorization")
+        .is_none());
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    #[test]
+    fn legacy_audit_precision_and_offset_round_trip() {
+        for fraction in ["", ".120", ".123400", ".123456700"] {
+            let stamp = format!("2026-03-05T12:05:04{fraction}+00:00");
+            assert_eq!(super::format_timestamp(stamp.parse().unwrap()), stamp);
+        }
+    }
 }

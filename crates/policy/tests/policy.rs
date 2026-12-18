@@ -1305,3 +1305,37 @@ fn check_resolved_ip_catches_ipv4_mapped_ipv6_form_of_a_denied_ip() {
         .check_resolved_ip("http_get", "one.one.one.one", benign_v6)
         .is_ok());
 }
+
+#[test]
+fn secure_defaults_protect_codex_and_hermes_settings() {
+    let file =
+        PolicyFile::from_toml_str("inherits='secure-defaults'\n[filesystem]\nwrite_allow=['**']")
+            .unwrap()
+            .resolve_inheritance()
+            .unwrap();
+    let policy = Policy::from_file(file, std::env::temp_dir()).unwrap();
+    for path in [".codex/config.toml", ".hermes/config.yaml"] {
+        assert!(policy.check_fs_write(Path::new(path)).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn audit_match_is_the_gate_decision() {
+    use denyx_policy::FsAction;
+    let p = dev_policy();
+    for (path, rule, pattern, ok) in [
+        ("src/main.rs", "filesystem.read_allow", Some("src/**"), true),
+        (
+            "src/secrets/token",
+            "filesystem.deny",
+            Some("**/secrets/**"),
+            false,
+        ),
+        (".env", "filesystem.deny", Some(".env"), false),
+        ("other", "filesystem.read_allow", None, false),
+    ] {
+        let (decision, matched) = p.check_fs_with_rule(Path::new(path), FsAction::Read);
+        assert_eq!(decision.is_ok(), ok);
+        assert_eq!(matched, (rule, pattern));
+    }
+}

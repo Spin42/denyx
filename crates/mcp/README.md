@@ -37,12 +37,12 @@ guides.
 
 ## Server mode (centralised policy + audit)
 
-Set `DENYX_POLICY_URL` and `DENYX_AUDIT_URL` (with optional
-`DENYX_AUTH_TOKEN`) to fetch a corporate-managed policy at startup
-and POST every audit event to a remote sink. The reserved env-var
-list (`DENYX_AUTH_TOKEN`, `DENYX_TOKEN`, `DENYX_SERVER_TOKEN`,
-`DENYX_JWT`, `DENYX_API_KEY`) is hard-coded as never-readable by
-the agent — no policy override is honoured.
+Without `--config`, an explicit `--policy` wins over `DENYX_POLICY_URL`.
+Set `DENYX_AUDIT_URL` for HTTP reporting and optionally keep `--audit-log`
+for local storage. With `--config`, choose the remote source and reporting
+independently in the profile. Remote rules refresh on tool requests after
+300 seconds by default. The [team guide](https://github.com/Spin42/denyx/blob/main/docs/11-denyx-for-teams.md)
+covers credentials, queued delivery and the limits of event coverage.
 
 ## Status
 

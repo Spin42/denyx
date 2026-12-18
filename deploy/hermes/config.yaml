@@ -1,0 +1,18 @@
+platform_toolsets:
+  cli: [mcp-denyx]
+mcp_servers:
+  denyx:
+    command: /usr/local/bin/denyx
+    args: [team, connect]
+    tools:
+      include: [denyx_run]
+    sampling:
+      enabled: false
+hooks:
+  pre_tool_call:
+    - command: /usr/local/bin/denyx team tool-gate hermes
+      timeout: 5
+      fail_closed: true
+tools:
+  tool_search:
+    enabled: "off"

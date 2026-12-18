@@ -63,6 +63,9 @@ const TARGET_ARCH: TargetArch = TargetArch::aarch64;
 /// its `TargetArch` always agree.
 fn denied_syscalls() -> Vec<i64> {
     let raw: &[libc::c_long] = &[
+        // Keep descendants in the supervised process group.
+        libc::SYS_setsid,
+        libc::SYS_setpgid,
         // Process inspection / injection.
         libc::SYS_ptrace,
         libc::SYS_process_vm_readv,

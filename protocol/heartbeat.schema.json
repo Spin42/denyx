@@ -1,0 +1,117 @@
+{
+  "type": "object",
+  "required": [
+    "client_id",
+    "client_version",
+    "coverage",
+    "health"
+  ],
+  "properties": {
+    "client_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "client_version": {
+      "type": "string"
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "scope"
+      ],
+      "properties": {
+        "scope": {
+          "type": "string"
+        },
+        "effects": {
+          "type": "boolean"
+        },
+        "results": {
+          "type": "boolean"
+        }
+      }
+    },
+    "health": {
+      "type": "object",
+      "required": [
+        "pending",
+        "rejected",
+        "bytes",
+        "max_bytes",
+        "oldest_pending",
+        "last_delivery",
+        "last_policy_refresh",
+        "block",
+        "batch"
+      ],
+      "properties": {
+        "pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rejected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oldest_pending": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_delivery": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_policy_refresh": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "block": {
+          "type": "boolean"
+        },
+        "batch": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "stream_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "producer_seq": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "title": "Denyx 2.1 heartbeat",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
