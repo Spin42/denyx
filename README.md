@@ -8,9 +8,31 @@ You ask an AI agent to clean up old build files overnight. It finds two copies o
 
 To enforce that rule, route deletions through Denyx and close other paths, such as an unrestricted shell. The audit trail helps you show whether the job followed your policy. It cannot prove regulatory compliance on its own.
 
-You can also **record tool requests across agents without changing their permissions**. That’s what the quickstart shows.
-
 [Try your agent](#quickstart) · [Test a policy](docs/08-quickstart.md) · [Evaluate a rollout](#what-to-test-in-a-pilot)
+
+## What Denyx can do
+
+**Audit agents without changing their permissions.** Record tool requests from Codex, Claude Code, OpenCode, OpenClaude and Hermes. See which session requested a file read, edit or command. A request alone cannot tell you whether the action succeeded. When Denyx runs the work, it can also record the [decision and outcome of each operation](docs/agent-workflows.md#reading-a-combined-trail), even inside a single tool call.
+
+### Set limits for each agent or automated job
+
+The [Denyx runtime](docs/06-policy-file.md#capabilities-are-derived-not-declared) checks each operation against the policy you choose for that agent or job.
+
+| What you control | Example rule |
+|---|---|
+| **Files** | Let a coding agent read the project, write tests and delete files only in the build folder. |
+| **Websites and APIs** | Let a reviewer fetch issues but prevent it from posting comments. Choose allowed hosts separately for GET, POST, PUT, PATCH and DELETE. |
+| **Commands** | Allow a test runner, restrict its arguments and [sandbox the process](docs/06-policy-file.md#subprocess-is-a-privilege-boundary) to limit what it can access. |
+| **Environment variables** | Let a job read the build number while denying access to the deployment key variable. |
+| **Sensitive data** | Mark data as local only. In [strict mode](docs/06-policy-file.md#runtime), block further tool calls and printed output after a script reads it. |
+| **Runaway jobs** | Set deadlines for operations and cap calls per script or per action type. For example, stop a retry loop after ten GET requests. |
+
+### Apply your team’s rules
+
+- **Review before blocking.** With [Claude Code’s native hook](docs/onboarding.md#add-policy-evaluation-before-blocking), see what a proposed policy would deny before enforcing it. The other four native integrations support auditing only.
+- **Require approval.** Pause selected operations, such as deleting a file or running a particular command, for [human review](docs/06-policy-file.md#requires_approval) where the client supports it.
+- **Manage policies centrally.** Distribute [signed policies](docs/11-denyx-for-teams.md#sign-and-restrict-policy) and assign different permissions to agents in the same workflow.
+- **Review activity across agents.** Verify local audit logs, collect events centrally and [queue reports during outages](docs/11-denyx-for-teams.md#queued-delivery). Central features require a compatible service. The reference server and dashboard are private.
 
 ## Quickstart
 
