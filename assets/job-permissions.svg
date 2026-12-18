@@ -1,24 +1,40 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="720" height="252" viewBox="0 0 720 252" role="img" aria-labelledby="heading detail">
-  <title id="heading">One cleanup job, two deletion attempts</title>
-  <desc id="detail">The cleanup agent may delete files only in the build folder. Denyx deletes the generated copy and blocks deletion of the source file.</desc>
-  <rect x="1" y="1" width="718" height="250" rx="16" fill="#f5f8fc" stroke="#c3d2e1" stroke-width="2"/>
-  <g font-family="Inter, Arial, sans-serif" fill="#13243a">
-    <g font-size="17" font-weight="700" letter-spacing="1.5" fill="#435a76">
-      <text x="25" y="39">FILE</text><text x="240" y="39">DELETE REQUEST</text><text x="497" y="39">RESULT</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="482" viewBox="0 0 760 482" role="img" aria-labelledby="heading detail">
+  <title id="heading">An agent tries to delete both files. Denyx protects the source code.</title>
+  <desc id="detail">The cleanup agent requests two deletions. Denyx only permits deletion inside the build folder. The generated file is deleted, the source file stays intact, and both decisions are logged.</desc>
+  <rect x="1" y="1" width="758" height="480" rx="22" fill="#f6f8fc" stroke="#cbd5e1" stroke-width="2"/>
+  <g fill="none" stroke="#71839e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M380 94v34m-8-8 8 8 8-8M380 224v24H195v28m-8-8 8 8 8-8M380 248h185v28m-8-8 8 8 8-8"/>
+    <path d="M195 390v26h370v-26M380 416v14" stroke-dasharray="4 7"/>
+  </g>
+  <g font-family="Inter, Arial, sans-serif" fill="#172841">
+    <rect x="108" y="20" width="544" height="76" rx="18" fill="#fff" stroke="#cbd5e1" stroke-width="2"/>
+    <g transform="translate(134 34)" fill="none" stroke="#405477" stroke-width="3.5" stroke-linecap="round">
+      <rect x="1" y="10" width="50" height="36" rx="10" fill="#e8eef9"/>
+      <path d="M26 10V1M15 24v4m22-4v4M20 37h12"/>
     </g>
-    <path d="M25 57h670M25 152h670" fill="none" stroke="#c3d2e1" stroke-width="2"/>
-    <g font-size="24" font-weight="600">
-      <text x="25" y="114">Generated</text><text x="25" y="211">Source</text>
+    <text x="208" y="49" font-size="20" font-weight="700" fill="#526582">CLEANUP AGENT</text>
+    <text x="207" y="80" font-size="27" font-weight="600">“I’ll delete both copies of app.js.”</text>
+    <rect x="57" y="136" width="646" height="90" rx="16" fill="#172d4a"/>
+    <g transform="translate(84 151)" stroke="#80ebcd" stroke-width="4" stroke-linejoin="round" fill="none">
+      <path d="M26 1 50 10v16Q50 46 26 59 2 46 2 26V10Z"/>
+      <path d="m14 28 9 9 16-18" stroke-linecap="round"/>
     </g>
-    <g font-size="23">
-      <text x="240" y="114">build/app.js</text><text x="240" y="211">src/app.js</text>
+    <text x="158" y="170" fill="#80ebcd" font-size="21" font-weight="700">DENYX CHECKS YOUR RULE</text>
+    <text x="158" y="204" fill="#fff" font-size="27" font-weight="600">Only delete files in the build folder.</text>
+    <rect x="22" y="284" width="346" height="108" rx="16" fill="#fff" stroke="#a3b2c7" stroke-width="2"/>
+    <rect x="392" y="284" width="346" height="108" rx="16" fill="#e0f7ef" stroke="#68bba3" stroke-width="2"/>
+    <g fill="none" stroke-linecap="round" stroke-width="3.5" stroke-linejoin="round">
+      <path stroke="#57677d" d="M49 312h36m-24 0v-6h12v6m-20 1 3 30h22l3-30m-18 8v14m8-14v14"/>
+      <path stroke="#087055" d="M421 322v-6a12 12 0 0 1 24 0v6m-28 0h32v23h-32ZM433 331v6"/>
     </g>
-    <path d="M176 106h37m-8-8 8 8-8 8m-29 89h37m-8-8 8 8-8 8M417 106h54m-8-8 8 8-8 8m-46 89h54m-8-8 8 8-8 8" stroke="#6781a1" stroke-width="2.5" fill="none"/>
-    <rect x="495" y="79" width="196" height="53" rx="26" fill="#cff3e7"/>
-    <rect x="495" y="176" width="196" height="53" rx="26" fill="#ffe1df"/>
-    <g stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round">
-      <path stroke="#085841" d="m522 106 7 7 14-16"/><path stroke="#932d31" d="m525 195 16 16m0-16-16 16"/>
+    <g font-size="25" font-weight="700">
+      <text x="101" y="332">Copy deleted</text>
+      <text x="462" y="332" fill="#075a45">Source protected</text>
     </g>
-    <g font-size="24" font-weight="700"><text x="558" y="114" fill="#085841">Deleted</text><text x="558" y="211" fill="#932d31">Blocked</text></g>
+    <g font-size="24" font-family="ui-monospace, monospace">
+      <text x="195" y="371" text-anchor="middle" fill="#53647b" text-decoration="line-through">build/app.js</text>
+      <text x="565" y="371" text-anchor="middle" fill="#075a45">src/app.js</text>
+    </g>
+    <text x="380" y="459" text-anchor="middle" fill="#354d70" font-size="24" font-weight="600">Both decisions go in the audit log.</text>
   </g>
 </svg>
