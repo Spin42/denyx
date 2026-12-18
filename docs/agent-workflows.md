@@ -101,6 +101,12 @@ of a file read.
 
 ## Automated jobs
 
+For example, limit a cleanup agent to deleting files under `build/`.
+If it tries to delete a build file and then a source file, Denyx can block the second deletion without undoing
+the first. Restrict other routes to the files, including shell access.
+
+![Denyx checks both cleanup requests, deletes the generated copy and protects the source file.](../assets/job-permissions.svg)
+
 Consider a pipeline that builds a package, asks two agents to review it,
 then publishes the package. Divide authority by step.
 
