@@ -1,36 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="420" viewBox="0 0 760 420" role="img" aria-labelledby="title description">
-  <title id="title">What can a Starlark script print after reading a local-only file?</title>
-  <desc id="description">Six local tests with three fictional customer IDs. Default handling printed the count, redacted the entire file and exposed the first ID when requested separately. Strict output control blocked all three print attempts.</desc>
-  <rect x="1" y="1" width="758" height="418" rx="22" fill="#f6f8fc" stroke="#cad5e1" stroke-width="2"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="456" viewBox="0 0 760 456" role="img" aria-labelledby="title description">
+  <title id="title">Check a build without giving the model the token</title>
+  <desc id="description">The model requests a build check. Denyx supplies BUILD_TOKEN from the local environment to a trusted helper. The helper authenticates with the build service. The model receives only the status.</desc>
+  <rect x="1" y="1" width="758" height="454" rx="22" fill="#f6f8fc" stroke="#cad5e1" stroke-width="2"/>
   <g font-family="Inter, Arial, sans-serif" fill="#172d4a">
-    <rect x="24" y="22" width="712" height="111" rx="16" fill="#172d4a"/>
-    <text x="50" y="61" font-size="24" font-weight="700" fill="#9cebd9">Starlark script</text>
-    <text x="710" y="60" font-size="22" fill="#cbdbee" text-anchor="end">Local-only file</text>
-    <path d="M50 76H710" stroke="#49637f" stroke-width="2"/>
-    <text x="50" y="112" font-family="ui-monospace, monospace" font-size="25" fill="#fff">data = <tspan fill="#91d8ff">fs.read</tspan>(<tspan fill="#ffdd9c">"customers.txt"</tspan>)</text>
-    <path d="M380 133v30m-8-8 8 8 8-8" stroke="#647c99" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-    <rect x="24" y="174" width="712" height="222" rx="15" fill="#fff" stroke="#cad5e1" stroke-width="2"/>
-    <path d="M24 229H736M24 284H736M24 339H736" stroke="#dae2eb" stroke-width="2"/>
-    <g font-weight="700" font-size="23" fill="#31558b">
-      <text x="46" y="209">Print request</text>
-      <text x="309" y="209">Default</text>
-      <text x="581" y="209">Strict</text>
+    <rect x="24" y="22" width="712" height="74" rx="16" fill="#172d4a"/>
+    <text x="50" y="68" font-size="24" font-weight="700" fill="#9cebd9">AI agent</text>
+    <text x="238" y="68" font-size="26" fill="#fff">“Did the build pass?”</text>
+    <g fill="none" stroke="#647c99" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M183 96v61m-8-8 8 8 8-8M183 263v64m-8-8 8 8 8-8"/>
+      <path d="M279 337v-65m-8 8 8-8 8 8"/>
+      <path d="M499 214H407m8-8-8 8 8 8" stroke="#a36a13"/>
+      <path d="M321 164v-29h241V99m-8 8 8-8 8 8" stroke="#09725b"/>
     </g>
-    <g font-size="24">
-      <text x="46" y="265">Row count</text>
-      <text x="46" y="320">Entire file</text>
-      <text x="46" y="375">First ID alone</text>
-      <g font-family="ui-monospace, monospace" font-size="23">
-        <text x="309" y="265">3</text>
-        <text x="309" y="320">[REDACTED]</text>
-        <rect x="296" y="347" width="211" height="41" rx="9" fill="#ffebc5"/>
-        <text x="309" y="375" fill="#813d0b">customer-A173</text>
-      </g>
-      <g font-weight="700" fill="#902d31">
-        <text x="581" y="265">Blocked</text>
-        <text x="581" y="320">Blocked</text>
-        <text x="581" y="375">Blocked</text>
-      </g>
+    <text x="380" y="124" font-weight="700" font-size="22" fill="#07624e">Build passed</text>
+    <rect x="24" y="164" width="376" height="99" rx="14" fill="#fff" stroke="#7b93b3" stroke-width="2"/>
+    <rect x="498" y="164" width="238" height="99" rx="14" fill="#fff2d6" stroke="#d4ab60" stroke-width="2"/>
+    <rect x="24" y="337" width="376" height="94" rx="14" fill="#e1f6ef" stroke="#85beae" stroke-width="2"/>
+    <g text-anchor="middle">
+      <text x="212" y="204" font-weight="700" font-size="25">Trusted local helper</text>
+      <text x="212" y="239" font-size="23">Started by Denyx</text>
+      <text x="617" y="204" font-size="22" fill="#774908">Local environment</text>
+      <text x="617" y="239" font-size="24" fill="#774908" font-family="ui-monospace, monospace" font-weight="700">BUILD_TOKEN</text>
+      <text x="212" y="376" font-weight="700" font-size="25" fill="#07624e">Build service</text>
+      <text x="212" y="409" font-size="23" fill="#07624e">Checks the token</text>
     </g>
+    <text x="167" y="306" text-anchor="end" font-size="21">Token</text>
+    <text x="295" y="306" font-size="21">Status</text>
+    <text x="59" y="136" font-size="21">Request</text>
   </g>
 </svg>

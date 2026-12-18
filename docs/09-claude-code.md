@@ -436,13 +436,12 @@ sonnet opus --all`.
 
 ### Why this shape
 
-- **The cloud orchestrator never sees raw secrets.** The local model
-  reads the user's `OPENAI_API_KEY` (marked `local_only_vars`); Denyx
-  scrubs it before the MCP response reaches Sonnet.
-- **The cloud orchestrator never sees the file contents.** Whatever the
-  local model does with `fs.read` results stays local; only the
-  printed summary it composes (and its taint-scrubbed bytes) travels
-  back.
+- **A local helper can authenticate on the model’s behalf.** See the
+  [token example](06-policy-file.md#using-a-token-in-a-local-helper)
+  for environment filtering, network requirements and redaction limits.
+- **Review what leaves the machine.** Printed summaries can contain
+  sensitive content. Local-only redaction can miss individual fragments
+  and transformations. Restrict reads and outputs accordingly.
 - **The audit log is one file.** Every action across every step lands in
   `denyx-mcp`'s audit log, regardless of which orchestrator, which
   local model, which task — one source of truth.

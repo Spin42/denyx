@@ -894,6 +894,61 @@ For each resource type, the policy fields are:
 - environment: `deny_vars` / `local_only_vars` / `allow_vars`
 - subprocess: `deny_commands` / `local_only_commands` / `allow_commands`
 
+### Using a token in a local helper
+
+A model can request a build check without receiving a credential. Give
+the Denyx process a dedicated, narrowly scoped `BUILD_TOKEN` through a
+protected environment. Keep the token out of the agent’s own process,
+policy file and arguments. These are the relevant policy fields for an
+operator-installed helper, not a complete network configuration.
+
+```toml
+[environment]
+local_only_vars = ["BUILD_TOKEN"]
+
+[filesystem]
+read_allow = ["/opt/ci/check-build"]
+
+[subprocess]
+local_only_commands = ["/opt/ci/check-build"]
+```
+
+The example helper accepts no options, contacts one fixed service,
+and exits successfully only if the service confirms a passing build.
+It prints no credentials or service response. A nonzero exit stops
+the script before it can print the success message.
+
+```starlark
+subprocess.exec(["/opt/ci/check-build"])
+print("Build passed")
+```
+
+In a local Wasm-backed `denyx_run` test, a temporary helper used a
+synthetic bearer token against a loopback HTTP fixture. The fixture
+confirmed authentication. The MCP result contained only `Build passed`.
+The token was absent from the captured MCP responses, server stderr
+and local audit log. When the same helper was listed only in
+`allow_commands`, it received no token and exited before contacting
+the fixture. A direct `print(env.read("BUILD_TOKEN"))` was rejected
+by the verifier. These checks used an MCP client fixture, no live model.
+
+The default Linux sandbox blocked the connection on the test host.
+The loopback test used `sandbox = "none"` for the child process.
+That removes OS confinement for children, so keep this test isolated.
+For deployment, enforce network restrictions independently. A host
+HTTP grant does not open a sandboxed child's network access.
+
+**Scope matters.** A local-only command receives the permitted local-only
+variables together. Isolate helpers with different credentials in
+separate processes and policies. Protect the executable and its dependencies,
+reject caller-selected destinations and restrict other tools. This setting
+also permits the script to read the variable through `env.read`. Redaction
+covers recognized values and transformations only. In a separate test,
+printing a whole three-row synthetic file returned `[REDACTED]`, but printing
+one row revealed it. [Strict output control](#runtime) blocked both prints
+and the count. If even the script must never read a token, keep it in a
+separate credential service outside the Denyx process.
+
 ### How local-only works
 
 Use a synthetic value to test local-only handling. The inherited preset

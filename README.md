@@ -28,17 +28,17 @@ Suppose the cleanup script reads a filename from `cleanup.txt`. You can’t tell
 
 In two local runs, we changed only the filename in `cleanup.txt`. Denyx deleted the build copy on the first run and blocked deletion of the source file on the second. The audit log recorded both reads and both deletion attempts.
 
-### What can the script reveal after a local-only read?
+### How can an agent use a token without seeing it?
 
-Suppose you want an agent to count customers without seeing their IDs. Marking `customers.txt` as [local-only](docs/06-policy-file.md#how-local-only-works) lets the script read the file on your machine. What can it print back to the agent?
+Ask your agent, “Did the build pass?” The build service needs a token. The model only needs the answer.
 
-![In six Starlark runs, default handling printed the count of 3, redacted the whole file and exposed the first ID when printed alone. Strict output control blocked all three requests.](assets/starlark-local-only.svg)
+![The model requests a build check. Denyx passes BUILD_TOKEN from the local environment to a trusted helper. The helper authenticates with the build service. Only “Build passed” returns to the model.](assets/starlark-local-only.svg)
 
-We tested three print requests under two policies using fictional IDs. **Default redaction let the first ID through** when the script printed it separately. It recognizes the full value and certain transformations, so it cannot guarantee that only the count leaves the script.
+Give Denyx the token separately from the agent. Mark `BUILD_TOKEN` as [local-only](docs/06-policy-file.md#using-a-token-in-a-local-helper) and designate a trusted build checker as a local-only command. Denyx passes the token to that helper through its environment. The script calls the helper by name, so the token stays out of the prompt, script and command arguments.
 
-With [strict output control](docs/06-policy-file.md#runtime) enabled, Denyx blocked all three attempts, including the count. Set `no_output_after_local_only_read = true` under `[runtime]` to block further printing and tool calls for the rest of that run.
+In a local test with a synthetic token, the helper authenticated to a mock service. The model-facing tool returned **“Build passed”**. An ordinary command received no token. The test used a network-enabled helper outside the Linux subprocess sandbox, which otherwise blocked the connection.
 
-**If the agent needs only the count**, have a trusted job calculate it first. Give the agent access to the count file and deny access to the customer list.
+**Trust the helper with the token.** Limit its destination and keep it outside the agent’s control. A local-only variable is still readable by Starlark. Redaction catches known forms of a secret, but can miss fragments. [Strict output control](docs/06-policy-file.md#runtime) also blocks the status message after a local-only read.
 
 ### Where Denyx enforces the rules
 
