@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "denyx-host"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "allocative",
  "anyhow",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "denyx-policy"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "globset",
@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "denyx-runtime-starlark"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "wasmtime",
 ]

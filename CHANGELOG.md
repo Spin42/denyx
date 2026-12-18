@@ -13,41 +13,49 @@ breaking API changes between minor versions until they hit `1.0.0`.
 
 ## [Unreleased]
 
-- Documented the [producer protocol](docs/server-protocol.md) for compatible services.
-- Added an optional [Linux socket worker](docs/managed-workstation.md),
-  heartbeats, and producer sequence tracking for service queues.
+## [0.6.0] — 2026-12-18
 
-- Added optional client enrollment, signed releases, bounded offline
-  policy, local deny layers and authenticated load receipts.
-- Added correlated 2.1 audit records, redaction tiers, bounded queues,
-  batch replay, quarantine and pre-dispatch storage checks. Queued
-  payloads default to 64 MiB total. Remote MCP effect details are
-  minimized by default. See the [compatibility matrix](docs/server-protocol.md).
+### Added
 
-- [Team protocol v2](docs/server-protocol.md) requires event IDs for retry
-  deduplication. Upgrade collectors first. MCP emits request and result
-  records alongside effects. Supplying a local log and HTTP destination
-  now enables both. Review local permissions and retention before upgrading.
-- Remote policy is selectable in profiles. MCP rechecks remote rules after
-  300 seconds on tool requests and refuses a failed refresh. Repair keeps
-  MCP routes. Regeneration requires explicit removal of team endpoints.
-- Added optional persistent delivery, a replay worker and a
-  [self-hosted PostgreSQL service](docs/11-denyx-for-teams.md).
+- Record native tool requests from Codex, Claude Code, OpenCode, OpenClaude
+  and Hermes. `denyx connect` initializes Observe mode in a new project.
+  [Connection and consent](docs/onboarding.md) vary by host. `denyx history`
+  groups attempts by adapter, session, capability and decision. A request
+  does not establish that a tool ran.
+- Install a monitoring-only CLI with `--no-default-features`. Claude Code
+  can also preview or enforce native decisions. Explicit CLI and MCP
+  profiles require enforcement for scripts.
+- [Team clients](docs/11-denyx-for-teams.md) support enrollment, signed
+  policy releases, bounded offline operation, local restrictions and
+  authenticated load receipts. An optional [Linux worker](docs/managed-workstation.md)
+  supports per-agent assignments and heartbeats. The management service
+  and dashboard are separate from the public tools.
+- Added correlated [protocol 2.1 events](docs/server-protocol.md),
+  configurable telemetry, independent audit checkpoints, bounded queues,
+  batch replay and quarantine. Queued payloads default to 64 MiB total.
+- Both Starlark runners share operation checks. The rebuilt Wasm interpreter
+  bounds response diagnostics and omits unused results.
 
-- Added [opt-in profiles](docs/onboarding.md), a CLI build without Starlark
-  or Wasmtime, reversible Claude hook setup, local history and optional
-  reporting. Explicit CLI and MCP profiles require enforcement for scripts.
-- Both Starlark runners share effect handling. Rebuild the Wasm guest
-  for bounded response diagnostics and omission of unused results.
-- Review existing policies before upgrading. Single stars stop at path
-  separators, denied directories cover descendants and confined children
-  no longer inherit HTTP grants. Child output is capped at 1 MiB per
+### Upgrade notes
+
+- **Review policies before rollout.** Single stars stop at path separators,
+  denied directories cover descendants and confined child processes no
+  longer inherit host HTTP grants. Child output is capped at 1 MiB per
   stream. Strict local-only mode also refuses later reads.
-- MCP gives explicit local policy precedence and requires HTTPS except
-  for unauthenticated literal loopback. Regenerate team host configs to
-  pass endpoints through the environment.
-- Added a strict sample policy, Codex and Hermes MCP setup, independent
-  audit checkpoints and a [local comparison](docs/hardening-review.md).
+- **Upgrade collectors first.** Retry deduplication requires event IDs.
+  MCP emits request and result records alongside effects. Configuring
+  both local and HTTP audit destinations enables both. Review retention
+  and permissions. Remote MCP effect details are minimized by default.
+- **Review remote configuration.** MCP prefers an explicit local policy.
+  Remote profiles refresh on requests after 300 seconds by default and
+  refuse work on failed refresh. Use HTTPS except for unauthenticated
+  literal loopback. Regenerate team host configs to pass endpoints through
+  the environment. Removing team endpoints requires an explicit action.
+- **Check the toolchain.** Full runtime builds require Rust 1.95 or later.
+  The monitoring CLI targets Rust 1.88. For source builds, [stage the Wasm
+  interpreter](docs/07-install.md#full-runtime) before building the runtime.
+- Upgrading from crates.io 0.5.0 also includes the 0.5.1
+  path matching and Claude settings fixes.
 
 ## [0.5.1] — 2026-11-02
 
@@ -835,7 +843,8 @@ the `aegis-*` crate names were partially taken on crates.io.
   own crypto (AES, custom permutations) or pure side channels
   (length, comparison oracles, substring guesses).
 
-[Unreleased]: https://github.com/Spin42/denyx/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/Spin42/denyx/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Spin42/denyx/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/Spin42/denyx/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Spin42/denyx/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Spin42/denyx/compare/v0.3.0...v0.4.0

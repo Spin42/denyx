@@ -1,6 +1,6 @@
 {
   "client_id": "00000000000000000000000000000000",
-  "client_version": "0.5.1",
+  "client_version": "0.6.0",
   "coverage": {
     "scope": "denyx_tools_only",
     "results": true,

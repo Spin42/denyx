@@ -16,7 +16,7 @@
   "instance_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "session_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "request_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-  "client_version": "0.5.1",
+  "client_version": "0.6.0",
   "ts": "2026-12-16T12:00:00Z",
   "task_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
   "step": 0,

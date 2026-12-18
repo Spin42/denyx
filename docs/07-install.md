@@ -7,7 +7,8 @@ for `--profile` and `denyx --help` for `history` and `team`.
 
 ## Prerequisites
 
-Use Git and a current stable Rust toolchain with Cargo. The full source
+Use Git and a current stable Rust toolchain with Cargo. For 0.6.0, use
+Rust 1.95 or later for the full runtime, or 1.88 or later for monitoring. The full source
 build below uses Bash, rustup, GNU stat and sha256sum on Linux.
 Run these commands from a trusted source tree.
 

@@ -122,7 +122,7 @@ impl Snapshot {
             !self.body.trim().is_empty() && self.body.len() <= LIMIT as usize,
             "empty or oversized policy"
         );
-        ensure!(self.expires.map_or(true, |t| t > now()), "expired policy");
+        ensure!(self.expires.is_none_or(|t| t > now()), "expired policy");
         let digest = crate::profile::fingerprint(&self.body);
         if let Some(key) = key {
             let msg = format!(
