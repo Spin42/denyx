@@ -1,12 +1,14 @@
 # Denyx
 
-Ask an AI agent to clean up a build folder and it might delete the wrong directory. Give it your access and it can erase work you haven’t backed up. In an overnight job, nobody may see the mistake until morning. When someone investigates, can you show which actions the agent requested and whether they followed your rules?
+You ask an AI agent to clean up old build files overnight. It finds two copies of `app.js`. One is a generated file you can recreate. The other is the source code your team spent the day writing. What happens if the agent tries to delete both?
 
-**Denyx lets you set limits for each agent and audit the tools it asks to use.** It checks operations it runs against your rules. For example, two agents working on the same release can get different answers when they ask to read a private report.
+**Denyx lets you set limits for each agent and audit its actions.** Allow the cleanup agent to delete files only inside the build folder. When Denyx runs the cleanup, it deletes the generated copy, blocks the attempt to delete the source code and records both decisions.
 
-![The reviewer can read the test report. The documentation writer can read public files only, so the same report is denied.](assets/job-permissions.svg)
+![Denyx deletes the generated file build/app.js and blocks deletion of the source file src/app.js.](assets/job-permissions.svg)
 
-You can also **record requests without restricting the agent**. To prevent damage, route the work through Denyx and close other paths, such as an unrestricted shell. If you need to show that a team followed an access policy, the rule, decision and result of an enforced operation can support that review. A log alone cannot prove regulatory compliance.
+To enforce that rule, route deletions through Denyx and close other paths, such as an unrestricted shell. The audit trail helps you show whether the job followed your policy. It cannot prove regulatory compliance on its own.
+
+You can also **record tool requests across agents without changing their permissions**. That’s what the quickstart shows.
 
 [Try your agent](#quickstart) · [Test a policy](docs/08-quickstart.md) · [Evaluate a rollout](#what-to-test-in-a-pilot)
 
@@ -59,17 +61,10 @@ Suppose your release process requires a human to approve publication. Let the re
 
 ## When something goes wrong
 
-Imagine a draft includes information from a private report. Did the assistant
-ask to read that file? Was the request denied? Did a read actually succeed?
+The morning after the cleanup, someone asks whether the agent deleted any source code. What can you tell them?
 
-- **On a developer’s computer**, native connections record requests. You can see that a session requested
-  a file read, edit or command. The default record omits filenames and
-  command text. It cannot confirm which file was opened or whether the
-  command ran.
-- **When Denyx runs the work**, it can link a tool call to the individual
-  operations inside it and their results. For example, a file read can
-  succeed even if a later attempt to send data fails. Looking only at the
-  final error would hide that first step.
+- **With native auditing alone**, you might see that the agent requested a shell command. The default record omits the command and its result. You cannot tell which files it affected.
+- **With the cleanup running through Denyx**, the two deletion attempts have separate records. You can see that the first deletion succeeded and the second was blocked, even if the job as a whole reported an error.
 
 [See what each record contains](docs/agent-workflows.md#reading-a-combined-trail).
 Denyx only sees work routed through it. A gap in the record cannot establish

@@ -1,17 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="252" viewBox="0 0 720 252" role="img" aria-labelledby="heading detail">
-  <title id="heading">Two agents ask for the same test report</title>
-  <desc id="detail">The reviewer has permission to read the test report. The documentation writer can read only public files, so Denyx refuses its request.</desc>
+  <title id="heading">One cleanup job, two deletion attempts</title>
+  <desc id="detail">The cleanup agent may delete files only in the build folder. Denyx deletes the generated copy and blocks deletion of the source file.</desc>
   <rect x="1" y="1" width="718" height="250" rx="16" fill="#f5f8fc" stroke="#c3d2e1" stroke-width="2"/>
   <g font-family="Inter, Arial, sans-serif" fill="#13243a">
     <g font-size="17" font-weight="700" letter-spacing="1.5" fill="#435a76">
-      <text x="25" y="39">AGENT</text><text x="240" y="39">CAN READ</text><text x="497" y="39">TEST REPORT</text>
+      <text x="25" y="39">FILE</text><text x="240" y="39">DELETE REQUEST</text><text x="497" y="39">RESULT</text>
     </g>
     <path d="M25 57h670M25 152h670" fill="none" stroke="#c3d2e1" stroke-width="2"/>
     <g font-size="24" font-weight="600">
-      <text x="25" y="114">Reviewer</text><text x="25" y="211">Docs writer</text>
+      <text x="25" y="114">Generated</text><text x="25" y="211">Source</text>
     </g>
     <g font-size="23">
-      <text x="240" y="114">Test reports</text><text x="240" y="211">Public files</text>
+      <text x="240" y="114">build/app.js</text><text x="240" y="211">src/app.js</text>
     </g>
     <path d="M176 106h37m-8-8 8 8-8 8m-29 89h37m-8-8 8 8-8 8M417 106h54m-8-8 8 8-8 8m-46 89h54m-8-8 8 8-8 8" stroke="#6781a1" stroke-width="2.5" fill="none"/>
     <rect x="495" y="79" width="196" height="53" rx="26" fill="#cff3e7"/>
@@ -19,6 +19,6 @@
     <g stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round">
       <path stroke="#085841" d="m522 106 7 7 14-16"/><path stroke="#932d31" d="m525 195 16 16m0-16-16 16"/>
     </g>
-    <g font-size="24" font-weight="700"><text x="558" y="114" fill="#085841">Allowed</text><text x="558" y="211" fill="#932d31">Denied</text></g>
+    <g font-size="24" font-weight="700"><text x="558" y="114" fill="#085841">Deleted</text><text x="558" y="211" fill="#932d31">Blocked</text></g>
   </g>
 </svg>
