@@ -16,6 +16,20 @@ Imagine the agent finds two files named `app.js`. One is a generated copy in the
 
 **Enforce a rule.** Allow deletion only inside the build folder. Route the cleanup through Denyx and disable other ways to delete files, including unrestricted shell access. Denyx deletes `build/app.js`, blocks the attempt to delete `src/app.js` and records both decisions. Blocking the second deletion doesn’t undo the first.
 
+## Why Denyx uses Starlark
+
+**The agent writes the steps. You control what those steps can do.** Starlark is a small, Python-like language that lets an agent combine several operations in one tool call. Denyx supplies the functions that let a script touch files, contact websites or start programs. That gives Denyx a place to check each operation before it runs.
+
+Suppose the cleanup script reads a filename from `cleanup.txt`. You can’t tell which file it will try to delete by looking at the script alone.
+
+![The Starlark script reads a path from cleanup.txt and calls fs.delete(path). Denyx checks the path outside the sandbox. It allows build/app.js and blocks src/app.js.](assets/starlark-control.svg)
+
+In two local runs, we changed only the filename in `cleanup.txt`. Denyx deleted the build copy on the first run and blocked deletion of the source file on the second. The audit log recorded both reads and both deletion attempts.
+
+**Where control lives.** Denyx [checks the script before execution](docs/03-architecture.md#script-execution). By default, Wasmtime then runs the Starlark interpreter inside a [WebAssembly sandbox](docs/wasm-sandbox.md). The policy stays outside, in the Denyx host. That’s where Denyx checks the actual filename when the script calls `fs.delete`. External programs run outside this sandbox and need [separate restrictions](docs/06-policy-file.md#subprocess-is-a-privilege-boundary).
+
+Agents submit scripts through the `denyx_run` tool over the Model Context Protocol (MCP). Automated jobs can run a reviewed script directly with `denyx run`. Audit-only hooks don’t run Starlark.
+
 ## What Denyx can do
 
 You can audit native tool requests from **Codex, Claude Code, OpenCode, OpenClaude and Hermes**. Claude Code also supports [previewing and enforcing rules on native requests](docs/onboarding.md#add-policy-evaluation-before-blocking). For the controls below, have Denyx run the work.
@@ -73,8 +87,6 @@ To stop recording, run `denyx disconnect codex` with your agent’s name and res
 ## Try enforcement safely
 
 The quickstart installed the monitoring CLI. To see Denyx block an operation, [install the full runtime](docs/07-install.md#full-runtime) and [try two file reads](docs/08-quickstart.md). No files need to be deleted.
-
-An agent can send a short Starlark script to the `denyx_run` tool over the Model Context Protocol (MCP). An automated job can run the same script directly with `denyx run`. Starlark is a Python-like language. By default, Wasmtime runs its interpreter inside a [WebAssembly sandbox](docs/wasm-sandbox.md).
 
 ```starlark
 path = fs.read("inputs/report.txt")

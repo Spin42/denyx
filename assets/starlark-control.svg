@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="450" viewBox="0 0 760 450" role="img" aria-labelledby="title description">
+  <title id="title">The script chooses a file. Denyx decides whether it can be deleted.</title>
+  <desc id="description">Inside the WebAssembly sandbox, Starlark reads a filename from cleanup.txt through Denyx. The script asks to delete that file. Outside the sandbox, Denyx checks the resolved path against the rule allowing deletion only in build. It records the result.</desc>
+  <rect x="1" y="1" width="758" height="448" rx="22" fill="#f6f8fc" stroke="#cad5e1" stroke-width="2"/>
+  <g font-family="Inter, Arial, sans-serif">
+    <rect x="24" y="22" width="712" height="153" rx="16" fill="#172d4a"/>
+    <text x="50" y="60" font-size="24" font-weight="700" fill="#9cebd9">Starlark script</text>
+    <text x="710" y="59" font-size="21" fill="#cbdbee" text-anchor="end">WebAssembly sandbox</text>
+    <path d="M50 76H710" stroke="#49637f" stroke-width="2"/>
+    <g font-family="ui-monospace, monospace" font-size="25" fill="#fff">
+      <text x="50" y="114">path = <tspan fill="#91d8ff">fs.read</tspan>(<tspan fill="#ffdd9c">"cleanup.txt"</tspan>)</text>
+      <text x="50" y="151"><tspan fill="#91d8ff">fs.delete</tspan>(path)</text>
+    </g>
+    <g stroke="#647c99" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <path d="M380 175v43m-8-8 8 8 8-8M380 305v22H198v21m-8-8 8 8 8-8M380 327h182v21m-8-8 8 8 8-8"/>
+    </g>
+    <rect x="78" y="226" width="604" height="80" rx="14" fill="#fff" stroke="#7b93b3" stroke-width="2"/>
+    <path d="M128 240l23 9v16q0 17-23 29-23-12-23-29v-16Z" stroke="#31558b" stroke-width="3" fill="#edf3fb"/>
+    <path d="m117 265 8 8 14-17" stroke="#31558b" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="174" y="258" fill="#31558b" font-size="21" font-weight="700">DENYX CHECKS THE PATH</text>
+    <text x="174" y="288" fill="#172d4a" font-size="25">Is the file inside the build folder?</text>
+    <rect x="24" y="356" width="346" height="74" rx="14" fill="#daf5ec"/>
+    <rect x="390" y="356" width="346" height="74" rx="14" fill="#ffe4e1"/>
+    <g text-anchor="middle" font-size="23">
+      <text x="197" y="385" font-family="ui-monospace, monospace" fill="#164b40">build/app.js</text>
+      <text x="197" y="415" font-weight="700" fill="#07624e">Deletion allowed</text>
+      <text x="563" y="385" font-family="ui-monospace, monospace" fill="#722323">src/app.js</text>
+      <text x="563" y="415" font-weight="700" fill="#902d31">Deletion blocked</text>
+    </g>
+  </g>
+</svg>
